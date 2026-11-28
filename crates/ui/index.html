@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
     <title>sccache dash</title>
     <link data-trunk rel="rust" data-bin="sccache-dash-ui" />
     <style>
@@ -13,7 +14,14 @@
         height: 100dvh;
         margin: 0;
         overflow: hidden;
-        background: #111;
+        /* The page colour of each theme (crates/ui/src/theme.rs), so nothing flashes while the page loads. */
+        background: #0e1116;
+      }
+      @media (prefers-color-scheme: light) {
+        html,
+        body {
+          background: #f5f6f8;
+        }
       }
       canvas {
         display: block;

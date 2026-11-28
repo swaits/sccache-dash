@@ -1,8 +1,8 @@
 //! Over time: hit rate and compile volume per bucket, with a language filter.
 //! Both charts always show the whole selected range; time nothing was recorded
-//! in is shaded and labelled once.
+//! in is tinted and labelled once.
 
-use eframe::egui::{self, Color32, RichText, Stroke, Ui};
+use eframe::egui::{self, Stroke, Ui};
 use egui_plot::{
     Bar, BarChart, CoordinatesFormatter, Corner, GridInput, GridMark, Line, LineStyle, Plot,
     PlotBounds, PlotPoint, PlotPoints, PlotResponse, PlotUi, Span, VLine,
@@ -11,39 +11,44 @@ use sccache_dash_api::{Bucket, Range, View};
 
 use crate::fmt;
 use crate::style;
-
-const CHART_HEIGHT: f32 = 170.0;
+use crate::theme;
 
 /// Hits out of the cacheable compiles; `None` when there were none.
 pub fn hit_rate(hits: u64, misses: u64) -> Option<f64> {
     (hits + misses > 0).then(|| hits as f64 / (hits + misses) as f64)
 }
 
-pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>, dark: bool) {
-    style::section(ui, "overtime", "Over time", |ui| {
-        filter(ui, view, hidden);
+pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>) {
+    let p = theme::ui(ui);
+    filter(ui, view, hidden);
 
-        let tz = fmt::local_offset() as f64;
-        let step = bucket_step(&view.buckets, view.range);
-        let axes = Axes {
-            window: range_window(view, step),
-            step,
-            tz,
-            dark,
-        };
+    let tz = fmt::local_offset() as f64;
+    let step = bucket_step(&view.buckets, view.range);
+    let axes = Axes {
+        window: range_window(view, step),
+        step,
+        tz,
+        dark: p.dark,
+    };
 
-        ui.label(RichText::new("Hit rate").strong());
-        hit_rate_chart(ui, view, hidden, axes);
+    ui.add_space(theme::space::BETWEEN_PARTS);
+    part_title(ui, "Hit rate");
+    hit_rate_chart(ui, view, hidden, axes);
 
-        ui.add_space(6.0);
-        ui.label(RichText::new("Compiles").strong());
-        volume_chart(ui, view, hidden, axes);
-    });
+    ui.add_space(theme::space::BETWEEN_PARTS);
+    part_title(ui, "Compiles");
+    volume_chart(ui, view, hidden, axes);
+}
+
+/// The title of one part of a panel, in the style of a panel title.
+pub fn part_title(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(theme::title(ui, text)).truncate());
 }
 
 /// Checkboxes that narrow both charts to some languages.
 fn filter(ui: &mut Ui, view: &View, hidden: &mut Vec<String>) {
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::PANEL_GAP;
         let mut all = hidden.is_empty();
         if ui.checkbox(&mut all, "All languages").changed() {
             *hidden = if all {
@@ -67,13 +72,14 @@ fn filter(ui: &mut Ui, view: &View, hidden: &mut Vec<String>) {
         }
     });
     if !hidden.is_empty() {
-        ui.label(
-            RichText::new(
-                "Only the chosen languages are counted. The other outcomes can't be split by \
-                 language, so they're left out.",
-            )
-            .small()
-            .weak(),
+        ui.add(
+            egui::Label::new(
+                theme::small(
+                    ui,
+                    "Only the chosen languages are counted. The other outcomes can't be split by \
+                     language, so they're left out.",
+                ),
+            ),
         );
     }
 }
@@ -143,23 +149,42 @@ struct Axes {
 /// A chart with a time axis over the whole range: clock times as ticks and a
 /// readout of where the pointer is. It can't be zoomed or dragged, so the wheel
 /// and a finger keep scrolling the page; that also means it can fit its data
-/// afresh every frame, so new buckets are never cut off.
+/// afresh every frame, so new buckets are never cut off. A little air either
+/// side keeps the first and last time label inside the plot.
 fn time_plot<'a>(
     name: &'static str,
     axes: Axes,
     readout: impl Fn(&PlotPoint) -> String + 'a,
 ) -> Plot<'a> {
     let (first, last) = (axes.window.0 + axes.tz, axes.window.1 + axes.tz);
-    let tick = fmt::tick_step(last - first);
+    let span = last - first;
+    let air = span * theme::drawing::CHART_SIDE_AIR;
+    let tick = fmt::tick_step(span);
+    let label_font = egui::FontId::proportional(theme::px::SMALL);
+    let label_color = theme::of(axes.dark).muted;
+    let (from, to) = (first, last);
     Plot::new(name)
-        .height(CHART_HEIGHT)
+        .height(theme::drawing::CHART_HEIGHT)
+        .show_background(false)
+        .grid_color(theme::of(axes.dark).grid)
         .allow_scroll(false)
         .allow_drag(false)
         .allow_zoom(false)
         .allow_boxed_zoom(false)
-        // Exactly the range, edge to edge, with no air either side.
-        .default_x_bounds(first, last)
-        .x_grid_spacer(move |input: GridInput| ticks(input.bounds.0, input.bounds.1, tick))
+        .custom_x_axes(vec![egui_plot::AxisHints::new_x()
+            .tick_label_font(label_font.clone())
+            .tick_label_color(label_color)])
+        .custom_y_axes(vec![egui_plot::AxisHints::new_y()
+            .tick_label_font(label_font)
+            .tick_label_color(label_color)])
+        // The range and a little air either side, so the edge labels are not cut off.
+        .default_x_bounds(first - air, last + air)
+        .x_grid_spacer(move |input: GridInput| {
+            ticks(input.bounds.0, input.bounds.1, tick)
+                .into_iter()
+                .filter(|mark| mark.value >= from && mark.value <= to)
+                .collect()
+        })
         .x_axis_formatter(move |mark: GridMark, _range| {
             fmt::tick_label(mark.value.round() as i64, tick)
         })
@@ -185,23 +210,14 @@ fn ticks(from: f64, to: f64, tick: i64) -> Vec<GridMark> {
     marks
 }
 
-/// The shade for time nothing was recorded in.
-fn shade(dark: bool) -> Color32 {
-    if dark {
-        Color32::WHITE.gamma_multiply(0.14)
-    } else {
-        Color32::BLACK.gamma_multiply(0.12)
-    }
-}
-
-/// Resets as dashed lines, and everything unrecorded as one grey band per stretch.
+/// Resets as dashed lines, and everything unrecorded as one tinted band per stretch.
 fn marks(plot: &mut PlotUi<'_>, buckets: &[Bucket], axes: Axes) {
-    let warn = style::marks(axes.dark)[1];
+    let p = theme::of(axes.dark);
     for bucket in buckets {
         if bucket.reset {
             plot.vline(
                 VLine::new("Reset", bucket.start as f64 + axes.tz)
-                    .stroke(Stroke::new(1.5, warn))
+                    .stroke(Stroke::new(1.5, p.warn))
                     .style(LineStyle::Dashed { length: 12.0 }),
             );
         }
@@ -209,7 +225,7 @@ fn marks(plot: &mut PlotUi<'_>, buckets: &[Bucket], axes: Axes) {
     for (from, to) in unrecorded(buckets, axes.window, axes.step) {
         plot.span(
             Span::new("Not recorded", (from + axes.tz)..=(to + axes.tz))
-                .fill(shade(axes.dark))
+                .fill(p.unrecorded)
                 .border_width(0.0),
         );
     }
@@ -222,25 +238,13 @@ fn marked(buckets: &[Bucket], axes: Axes) -> (bool, bool) {
     (any_reset, any_gap)
 }
 
-/// The key to a chart, drawn under it so it never sits on the data.
-fn legend(ui: &mut Ui, entries: Vec<(style::Mark, &'static str)>) {
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-        for (mark, text) in entries {
-            style::key(ui, mark);
-            ui.label(RichText::new(text).small().weak());
-        }
-    });
-}
-
 fn overlay(ui: &mut Ui, chart: &PlotResponse<()>, text: &str) {
     ui.painter().text(
         chart.response.rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
-        egui::TextStyle::Body.resolve(ui.style()),
-        ui.visuals().weak_text_color(),
+        egui::FontId::proportional(theme::px::SMALL),
+        theme::ui(ui).muted,
     );
 }
 
@@ -260,6 +264,7 @@ fn split(bucket: &Bucket, hidden: &[String]) -> (u64, u64) {
 }
 
 fn hit_rate_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
+    let p = theme::ui(ui);
     // One line per stretch of buckets that have a hit rate.
     let mut runs: Vec<Vec<PlotPoint>> = Vec::new();
     let mut run: Vec<PlotPoint> = Vec::new();
@@ -299,7 +304,7 @@ fn hit_rate_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
         for points in &runs {
             plot.line(
                 Line::new("Hit rate", PlotPoints::Owned(points.clone()))
-                    .color(style::CACHE)
+                    .color(p.from_cache)
                     .width(2.0),
             );
         }
@@ -308,17 +313,18 @@ fn hit_rate_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
         overlay(ui, &chart, "No cacheable compiles in this range");
     }
     let (any_reset, any_gap) = marked(&view.buckets, axes);
-    let mut entries = vec![(style::Mark::Line(style::CACHE), "Hit rate")];
+    let mut entries = vec![(style::Mark::Line(p.from_cache), "Hit rate".to_owned())];
     if any_reset {
-        entries.push((style::Mark::Dashed(style::marks(axes.dark)[1]), "Reset"));
+        entries.push((style::Mark::Dashed(p.warn), "Reset".to_owned()));
     }
     if any_gap {
-        entries.push((style::Mark::Band(axes.dark), "Not recorded"));
+        entries.push((style::Mark::Band, "Not recorded".to_owned()));
     }
-    legend(ui, entries);
+    style::legend(ui, entries);
 }
 
 fn volume_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
+    let p = theme::ui(ui);
     // The tallest stack of one bucket, with a little air above it.
     let top = view
         .buckets
@@ -359,15 +365,15 @@ fn volume_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
         marks(plot, &view.buckets, axes);
         let from_cache = BarChart::new("From cache", from_cache)
             .width(width)
-            .color(style::CACHE);
+            .color(p.from_cache);
         let built = BarChart::new("Built", built)
             .width(width)
-            .color(style::BUILT)
-            .stack_on(&[&from_cache]);
+            .color(p.built);
         let other = BarChart::new("Not cacheable and other", other)
             .width(width)
-            .color(style::NOT_CACHEABLE)
-            .stack_on(&[&built]);
+            .color(p.not_cacheable);
+        let built = built.stack_on(&[&from_cache]);
+        let other = other.stack_on(&[&built]);
         plot.bar_chart(from_cache);
         plot.bar_chart(built);
         if hidden.is_empty() {
@@ -379,17 +385,17 @@ fn volume_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
     }
     let (any_reset, any_gap) = marked(&view.buckets, axes);
     let mut entries = vec![
-        (style::Mark::Fill(style::CACHE), "From cache"),
-        (style::Mark::Fill(style::BUILT), "Built"),
+        (style::Mark::Fill(p.from_cache), "From cache".to_owned()),
+        (style::Mark::Fill(p.built), "Built".to_owned()),
     ];
     if hidden.is_empty() {
-        entries.push((style::Mark::Fill(style::NOT_CACHEABLE), "Not cacheable and other"));
+        entries.push((style::Mark::Fill(p.not_cacheable), "Not cacheable and other".to_owned()));
     }
     if any_reset {
-        entries.push((style::Mark::Dashed(style::marks(axes.dark)[1]), "Reset"));
+        entries.push((style::Mark::Dashed(p.warn), "Reset".to_owned()));
     }
     if any_gap {
-        entries.push((style::Mark::Band(axes.dark), "Not recorded"));
+        entries.push((style::Mark::Band, "Not recorded".to_owned()));
     }
-    legend(ui, entries);
+    style::legend(ui, entries);
 }

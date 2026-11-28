@@ -24,6 +24,8 @@ mod speed;
 #[cfg(target_arch = "wasm32")]
 mod style;
 #[cfg(target_arch = "wasm32")]
+mod theme;
+#[cfg(target_arch = "wasm32")]
 mod where_went;
 
 /// The canvas in `index.html` the page is drawn on.
