@@ -1,9 +1,11 @@
 //! Over time: hit rate and compile volume per bucket, with a language filter.
+//! Both charts always show the whole selected range; time nothing was recorded
+//! in is shaded and labelled once.
 
 use eframe::egui::{self, Color32, RichText, Stroke, Ui};
 use egui_plot::{
-    Bar, BarChart, CoordinatesFormatter, Corner, GridInput, GridMark, Legend, Line, LineStyle,
-    Plot, PlotBounds, PlotPoint, PlotPoints, PlotResponse, PlotUi, Span, VLine,
+    Bar, BarChart, CoordinatesFormatter, Corner, GridInput, GridMark, Line, LineStyle, Plot,
+    PlotBounds, PlotPoint, PlotPoints, PlotResponse, PlotUi, Span, VLine,
 };
 use sccache_dash_api::{Bucket, Range, View};
 
@@ -21,39 +23,22 @@ pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>, dark: bool) {
     style::section(ui, "overtime", "Over time", |ui| {
         filter(ui, view, hidden);
 
-        let tz = fmt::local_offset();
+        let tz = fmt::local_offset() as f64;
         let step = bucket_step(&view.buckets, view.range);
-        let window = view
-            .buckets
-            .iter()
-            .filter(|bucket| !bucket.gap)
-            .map(|bucket| (bucket.start + tz) as f64)
-            .fold(None::<(f64, f64)>, |window, start| {
-                Some(match window {
-                    Some((first, last)) => (first.min(start), last.max(start)),
-                    None => (start, start),
-                })
-            });
+        let axes = Axes {
+            window: range_window(view, step),
+            step,
+            tz,
+            dark,
+        };
 
-        let axes = Axes { window, step, tz };
         ui.label(RichText::new("Hit rate").strong());
-        hit_rate_chart(ui, view, hidden, axes, dark);
+        hit_rate_chart(ui, view, hidden, axes);
 
         ui.add_space(6.0);
         ui.label(RichText::new("Compiles").strong());
-        volume_chart(ui, view, hidden, axes, dark);
+        volume_chart(ui, view, hidden, axes);
     });
-}
-
-/// What both charts share: the time window, the bucket width and the time zone.
-#[derive(Clone, Copy)]
-struct Axes {
-    /// First and last bucket start shown, if any bucket was recorded.
-    window: Option<(f64, f64)>,
-    /// Seconds per bucket.
-    step: f64,
-    /// Seconds to add to a Unix time to get local clock time.
-    tz: i64,
 }
 
 /// Checkboxes that narrow both charts to some languages.
@@ -108,26 +93,72 @@ fn bucket_step(buckets: &[Bucket], range: Option<Range>) -> f64 {
     }
 }
 
-/// A chart with a time axis: clock times as ticks and a readout of where the
-/// pointer is. It can't be zoomed or dragged, so the wheel and a finger keep
-/// scrolling the page; that also means it can fit its data afresh every frame,
-/// so new buckets are never cut off.
+/// The whole selected range as Unix seconds (start, end): a fixed-length range
+/// runs back from now by its length, whatever the buckets cover; "since reset"
+/// runs from the first bucket to the last one's end.
+fn range_window(view: &View, step: f64) -> (f64, f64) {
+    let now = view.generated_at as f64;
+    let (first, last) = match (view.buckets.first(), view.buckets.last()) {
+        (Some(first), Some(last)) => (first.start as f64, last.start as f64 + step),
+        _ => (now - step, now),
+    };
+    match view.range {
+        Some(Range::Hour) => (now - 3_600.0, now),
+        Some(Range::Day) => (now - 86_400.0, now),
+        Some(Range::Week) => (now - 604_800.0, now),
+        Some(Range::Month) => (now - 2_592_000.0, now),
+        _ => (first, last.max(first + step)),
+    }
+}
+
+/// The stretches of the window no recorded bucket covers.
+fn unrecorded(buckets: &[Bucket], window: (f64, f64), step: f64) -> Vec<(f64, f64)> {
+    let mut stretches = Vec::new();
+    let mut cursor = window.0;
+    for bucket in buckets.iter().filter(|bucket| !bucket.gap) {
+        let (from, to) = (bucket.start as f64, bucket.start as f64 + step);
+        if from > cursor {
+            stretches.push((cursor, from));
+        }
+        cursor = cursor.max(to);
+    }
+    if cursor < window.1 {
+        stretches.push((cursor, window.1));
+    }
+    stretches
+}
+
+/// What both charts share.
+#[derive(Clone, Copy)]
+struct Axes {
+    /// Start and end of the range in Unix seconds.
+    window: (f64, f64),
+    /// Seconds per bucket.
+    step: f64,
+    /// Seconds to add to a Unix time to get local clock time.
+    tz: f64,
+    dark: bool,
+}
+
+/// A chart with a time axis over the whole range: clock times as ticks and a
+/// readout of where the pointer is. It can't be zoomed or dragged, so the wheel
+/// and a finger keep scrolling the page; that also means it can fit its data
+/// afresh every frame, so new buckets are never cut off.
 fn time_plot<'a>(
     name: &'static str,
     axes: Axes,
     readout: impl Fn(&PlotPoint) -> String + 'a,
 ) -> Plot<'a> {
-    let (first, last) = axes.window.unwrap_or((0.0, axes.step));
-    let step = axes.step;
-    let tick = fmt::tick_step(last - first + 2.0 * step);
-    let plot = Plot::new(name)
+    let (first, last) = (axes.window.0 + axes.tz, axes.window.1 + axes.tz);
+    let tick = fmt::tick_step(last - first);
+    Plot::new(name)
         .height(CHART_HEIGHT)
         .allow_scroll(false)
         .allow_drag(false)
         .allow_zoom(false)
         .allow_boxed_zoom(false)
-        .include_x(first - step)
-        .include_x(last + step)
+        // Exactly the range, edge to edge, with no air either side.
+        .default_x_bounds(first, last)
         .x_grid_spacer(move |input: GridInput| ticks(input.bounds.0, input.bounds.1, tick))
         .x_axis_formatter(move |mark: GridMark, _range| {
             fmt::tick_label(mark.value.round() as i64, tick)
@@ -135,8 +166,8 @@ fn time_plot<'a>(
         .coordinates_formatter(
             Corner::LeftTop,
             CoordinatesFormatter::new(move |point: &PlotPoint, _bounds: &PlotBounds| readout(point)),
-        );
-    plot.reset()
+        )
+        .reset()
 }
 
 fn ticks(from: f64, to: f64, tick: i64) -> Vec<GridMark> {
@@ -154,31 +185,53 @@ fn ticks(from: f64, to: f64, tick: i64) -> Vec<GridMark> {
     marks
 }
 
-/// Resets as dashed lines and gaps as grey bands, so a gap never reads as zero.
-fn marks(plot: &mut PlotUi<'_>, buckets: &[Bucket], step: f64, dark: bool, tz: i64) {
-    let warn = style::marks(dark)[1];
-    let shade = if dark {
-        Color32::WHITE.gamma_multiply(0.08)
+/// The shade for time nothing was recorded in.
+fn shade(dark: bool) -> Color32 {
+    if dark {
+        Color32::WHITE.gamma_multiply(0.14)
     } else {
-        Color32::BLACK.gamma_multiply(0.08)
-    };
+        Color32::BLACK.gamma_multiply(0.12)
+    }
+}
+
+/// Resets as dashed lines, and everything unrecorded as one grey band per stretch.
+fn marks(plot: &mut PlotUi<'_>, buckets: &[Bucket], axes: Axes) {
+    let warn = style::marks(axes.dark)[1];
     for bucket in buckets {
-        let start = (bucket.start + tz) as f64;
         if bucket.reset {
             plot.vline(
-                VLine::new("Reset", start)
+                VLine::new("Reset", bucket.start as f64 + axes.tz)
                     .stroke(Stroke::new(1.5, warn))
                     .style(LineStyle::Dashed { length: 12.0 }),
             );
         }
-        if bucket.gap {
-            plot.span(
-                Span::new("Not recorded", start..=start + step)
-                    .fill(shade)
-                    .border_width(0.0),
-            );
-        }
     }
+    for (from, to) in unrecorded(buckets, axes.window, axes.step) {
+        plot.span(
+            Span::new("Not recorded", (from + axes.tz)..=(to + axes.tz))
+                .fill(shade(axes.dark))
+                .border_width(0.0),
+        );
+    }
+}
+
+/// Whether there is anything to mark: a reset, or time nothing was recorded in.
+fn marked(buckets: &[Bucket], axes: Axes) -> (bool, bool) {
+    let any_reset = buckets.iter().any(|bucket| bucket.reset);
+    let any_gap = !unrecorded(buckets, axes.window, axes.step).is_empty();
+    (any_reset, any_gap)
+}
+
+/// The key to a chart, drawn under it so it never sits on the data.
+fn legend(ui: &mut Ui, entries: Vec<(style::Mark, &'static str)>) {
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for (mark, text) in entries {
+            style::key(ui, mark);
+            ui.label(RichText::new(text).small().weak());
+        }
+    });
 }
 
 fn overlay(ui: &mut Ui, chart: &PlotResponse<()>, text: &str) {
@@ -206,21 +259,17 @@ fn split(bucket: &Bucket, hidden: &[String]) -> (u64, u64) {
     }
 }
 
-fn hit_rate_chart(
-    ui: &mut Ui,
-    view: &View,
-    hidden: &[String],
-    axes: Axes,
-    dark: bool,
-) {
-    let (step, tz) = (axes.step, axes.tz);
+fn hit_rate_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
     // One line per stretch of buckets that have a hit rate.
     let mut runs: Vec<Vec<PlotPoint>> = Vec::new();
     let mut run: Vec<PlotPoint> = Vec::new();
     for bucket in view.buckets.iter().filter(|bucket| !bucket.gap) {
         let (hits, misses) = split(bucket, hidden);
         match hit_rate(hits, misses) {
-            Some(rate) => run.push(PlotPoint::new((bucket.start + tz) as f64, rate * 100.0)),
+            Some(rate) => run.push(PlotPoint::new(
+                bucket.start as f64 + axes.tz,
+                rate * 100.0,
+            )),
             None if !run.is_empty() => runs.push(std::mem::take(&mut run)),
             None => {}
         }
@@ -246,7 +295,7 @@ fn hit_rate_chart(
     })
     .y_axis_formatter(|mark: GridMark, _| format!("{:.0}%", mark.value));
     let chart = plot.show(ui, |plot| {
-        marks(plot, &view.buckets, step, dark, tz);
+        marks(plot, &view.buckets, axes);
         for points in &runs {
             plot.line(
                 Line::new("Hit rate", PlotPoints::Owned(points.clone()))
@@ -258,16 +307,18 @@ fn hit_rate_chart(
     if runs.is_empty() {
         overlay(ui, &chart, "No cacheable compiles in this range");
     }
+    let (any_reset, any_gap) = marked(&view.buckets, axes);
+    let mut entries = vec![(style::Mark::Line(style::CACHE), "Hit rate")];
+    if any_reset {
+        entries.push((style::Mark::Dashed(style::marks(axes.dark)[1]), "Reset"));
+    }
+    if any_gap {
+        entries.push((style::Mark::Band(axes.dark), "Not recorded"));
+    }
+    legend(ui, entries);
 }
 
-fn volume_chart(
-    ui: &mut Ui,
-    view: &View,
-    hidden: &[String],
-    axes: Axes,
-    dark: bool,
-) {
-    let (step, tz) = (axes.step, axes.tz);
+fn volume_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
     // The tallest stack of one bucket, with a little air above it.
     let top = view
         .buckets
@@ -283,15 +334,14 @@ fn volume_chart(
         axes,
         |point| fmt::moment_text(point.x.round() as i64),
     )
-    .legend(Legend::default().position(Corner::RightTop))
     .default_y_bounds(0.0, top)
     .y_axis_formatter(|mark: GridMark, _| fmt::count(mark.value.max(0.0).round() as u64));
 
-    let width = step * 0.8;
+    let width = axes.step * 0.8;
     let (mut from_cache, mut built, mut other) = (vec![], vec![], vec![]);
     let mut any = false;
     for bucket in view.buckets.iter().filter(|bucket| !bucket.gap) {
-        let x = (bucket.start + tz) as f64;
+        let x = bucket.start as f64 + axes.tz;
         let (hits, misses) = split(bucket, hidden);
         for (bars, count) in [
             (&mut from_cache, hits),
@@ -306,7 +356,7 @@ fn volume_chart(
     }
 
     let chart = plot.show(ui, |plot| {
-        marks(plot, &view.buckets, step, dark, tz);
+        marks(plot, &view.buckets, axes);
         let from_cache = BarChart::new("From cache", from_cache)
             .width(width)
             .color(style::CACHE);
@@ -327,4 +377,19 @@ fn volume_chart(
     if !any {
         overlay(ui, &chart, "Nothing recorded in this range");
     }
+    let (any_reset, any_gap) = marked(&view.buckets, axes);
+    let mut entries = vec![
+        (style::Mark::Fill(style::CACHE), "From cache"),
+        (style::Mark::Fill(style::BUILT), "Built"),
+    ];
+    if hidden.is_empty() {
+        entries.push((style::Mark::Fill(style::NOT_CACHEABLE), "Not cacheable and other"));
+    }
+    if any_reset {
+        entries.push((style::Mark::Dashed(style::marks(axes.dark)[1]), "Reset"));
+    }
+    if any_gap {
+        entries.push((style::Mark::Band(axes.dark), "Not recorded"));
+    }
+    legend(ui, entries);
 }
