@@ -1,0 +1,19 @@
+[package]
+name = "sccache-dash"
+description = "Records sccache's counters and serves a dashboard for them on localhost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sccache-dash-api = { path = "../api" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"
+rusqlite = { version = "0.37", features = ["bundled"] }
+wait-timeout = "0.2"
+dirs = "6"
+include_dir = "0.7"
+
+[dev-dependencies]
+tempfile = "3"
