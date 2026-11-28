@@ -1,0 +1,9 @@
+[package]
+name = "sccache-dash-stats"
+description = "Build-time histograms and a bootstrapped time-saved interval for sccache-dash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sccache-dash-api = { path = "../api" }

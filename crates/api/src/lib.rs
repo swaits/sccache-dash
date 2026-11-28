@@ -26,6 +26,39 @@ pub enum Range {
     SinceReset,
 }
 
+impl Range {
+    pub const ALL: [Range; 5] = [
+        Range::Hour,
+        Range::Day,
+        Range::Week,
+        Range::Month,
+        Range::SinceReset,
+    ];
+    /// The value used in `?range=`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Range::Hour => "1h",
+            Range::Day => "24h",
+            Range::Week => "7d",
+            Range::Month => "30d",
+            Range::SinceReset => "reset",
+        }
+    }
+    pub fn parse(code: &str) -> Option<Range> {
+        Range::ALL.into_iter().find(|r| r.code() == code)
+    }
+    /// For headings: "last 24 hours", "since reset".
+    pub fn label(self) -> &'static str {
+        match self {
+            Range::Hour => "last hour",
+            Range::Day => "last 24 hours",
+            Range::Week => "last 7 days",
+            Range::Month => "last 30 days",
+            Range::SinceReset => "since reset",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub range: Option<Range>,
@@ -39,6 +72,10 @@ pub struct View {
     pub previous: Option<Totals>,
     pub timing: Timing,
     pub time_saved: TimeSaved,
+    /// What is known about how long each language takes to build, from saved
+    /// history. Sorted by compiles seen, largest first.
+    #[serde(default)]
+    pub build_times: Vec<BuildTimes>,
     /// Sorted by hits + misses, largest first.
     pub languages: Vec<Language>,
     /// Why compiles were not cacheable, largest first, e.g. ("crate-type", 562).
@@ -85,6 +122,8 @@ pub struct Totals {
     pub requests: u64,
     pub executed: u64,
     pub hits: u64,
+    /// Every compile that was built instead of served from cache. Timeouts,
+    /// read errors and forced recaches are counted inside this, as sccache does.
     pub misses: u64,
     pub not_cacheable: u64,
     pub unsupported_compiler: u64,
@@ -131,9 +170,35 @@ pub struct Timing {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TimeSaved {
     pub seconds: f64,
+    /// The range the true saving falls in with 90% confidence (low, high), from
+    /// resampling the build times seen. `None` when there is too little data.
+    #[serde(default)]
+    pub interval_90: Option<(f64, f64)>,
     pub hits_left_out: u64,
     /// Plain-language account of how the figure was reached, for the hover note.
     pub note: String,
+}
+
+/// The spread of build times seen for one language. sccache reports only running
+/// totals, so each data point is the average over the builds that finished
+/// between two readings ten seconds apart: often one build, sometimes a few.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildTimes {
+    pub language: String,
+    /// Builds seen.
+    pub compiles: u64,
+    pub mean_ms: f64,
+    pub median_ms: f64,
+    pub p90_ms: f64,
+    /// Histogram, shortest first, bin edges evenly spaced on a log scale.
+    pub bins: Vec<Bin>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Bin {
+    pub from_ms: f64,
+    pub to_ms: f64,
+    pub compiles: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
