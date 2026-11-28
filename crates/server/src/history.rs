@@ -3,7 +3,6 @@
 //! at most one a minute and only when sccache's counters changed; a stretch without rows is a gap.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -56,16 +55,6 @@ CREATE TABLE IF NOT EXISTS not_cached (t INTEGER NOT NULL, reason TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS build_obs (t INTEGER NOT NULL, language TEXT NOT NULL, compiles INTEGER NOT NULL, seconds REAL NOT NULL, PRIMARY KEY (t, language)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS build_obs_language ON build_obs (language);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;";
-
-/// One point of the histogram of build times: the builds of one language that finished between
-/// two polls ten seconds apart.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BuildObs {
-    pub t: i64,
-    pub language: String,
-    pub compiles: u64,
-    pub seconds: f64,
-}
 
 /// What is remembered between polls, so that differences survive a restart of sccache-dash.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -187,6 +176,17 @@ impl History {
         Ok(())
     }
 
+    /// Saves a run of readings exactly as the polls would have, in one transaction.
+    pub fn fill(&self, readings: &[(i64, Counters)]) -> rusqlite::Result<()> {
+        self.conn.execute_batch("BEGIN")?;
+        let mut tracker = self.tracker();
+        let result = readings
+            .iter()
+            .try_for_each(|(t, c)| self.record(&mut tracker, c, *t));
+        self.conn.execute_batch("COMMIT")?;
+        result
+    }
+
     /// What the previous run of sccache-dash remembered, so that it carries on where it stopped.
     pub fn tracker(&self) -> Tracker {
         self.state("tracker").unwrap_or_default()
@@ -277,33 +277,6 @@ impl History {
                 None
             })
         })
-    }
-
-    /// The rows from `from` (inclusive) to `to` (exclusive), oldest first, each with what had
-    /// changed since the row before.
-    pub fn rows(&self, from: i64, to: i64) -> rusqlite::Result<Vec<Row>> {
-        let sql = format!(
-            "SELECT t, reset{NAMES}, compilations, hit_read, cache_write, compile FROM readings WHERE t >= ?1 AND t < ?2 ORDER BY t"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![from, to], |row| {
-            let nanos = |name: &str| -> rusqlite::Result<u64> {
-                Ok((row.get::<_, f64>(name)? * NANOS).round().max(0.0) as u64)
-            };
-            Ok(Row {
-                t: row.get("t")?,
-                reset: row.get::<_, i64>("reset")? != 0,
-                delta: Counters {
-                    totals: each!(totals_of!(row)),
-                    compilations: row.get::<_, i64>("compilations")?.max(0) as u64,
-                    ns: [nanos("hit_read")?, nanos("cache_write")?, nanos("compile")?],
-                    ..Counters::default()
-                },
-            })
-        })?;
-        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        self.count(rows.len());
-        Ok(rows)
     }
 
     /// The chart's counts, one row per bucket: bucket `b` holds the rows dated from
@@ -398,7 +371,7 @@ impl History {
             })
     }
 
-    /// The oldest row there is.
+    /// The oldest row there is: where the `reset` chart starts when no zeroing was ever seen.
     pub fn first_row(&self) -> rusqlite::Result<Option<i64>> {
         self.count(1);
         self.conn
@@ -453,30 +426,5 @@ impl History {
         let out = out.collect::<rusqlite::Result<Vec<_>>>()?;
         self.count(out.len());
         Ok(out)
-    }
-
-    /// The build-time observations, per language and oldest first: the raw data of the histogram.
-    pub fn build_observations(&self) -> rusqlite::Result<BTreeMap<String, Vec<BuildObs>>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT t, language, compiles, seconds FROM build_obs ORDER BY language, t")?;
-        let out = stmt.query_map([], |row| {
-            Ok(BuildObs {
-                t: row.get(0)?,
-                language: row.get(1)?,
-                compiles: row.get::<_, i64>(2)?.max(0) as u64,
-                seconds: row.get(3)?,
-            })
-        })?;
-        let mut by_language: BTreeMap<String, Vec<BuildObs>> = BTreeMap::new();
-        for obs in out {
-            let obs = obs?;
-            by_language
-                .entry(obs.language.clone())
-                .or_default()
-                .push(obs);
-        }
-        self.count(by_language.values().map(Vec::len).sum());
-        Ok(by_language)
     }
 }
