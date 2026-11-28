@@ -7,6 +7,17 @@ a dashboard for it at <http://127.0.0.1:8226>. It listens on this machine only.
 It asks sccache for its counters every 10 seconds, works out hit rates, time saved and what looks
 wrong, and sends the page one `View` to draw (the contract is `crates/api`).
 
+## What it looks like
+
+![The dashboard on a wide screen, dark](docs/screenshots/desktop-dark.png)
+
+<table>
+<tr>
+<td width="72%"><img src="docs/screenshots/desktop-light.png" alt="The dashboard on a wide screen, light"></td>
+<td><img src="docs/screenshots/phone-dark.png" alt="The dashboard at phone width, dark"></td>
+</tr>
+</table>
+
 ## Install
 
 ```
