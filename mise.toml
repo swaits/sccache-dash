@@ -1,0 +1,4 @@
+# Tools for building and running sccache-dash.
+[tools]
+# Builds the dashboard page (crates/ui) to WebAssembly.
+"cargo:trunk" = "0.22.2"
