@@ -1,42 +1,41 @@
-//! Problems: what is wrong, most serious first.
+//! Problems: what is wrong, most serious first. A dot for how serious, the
+//! title, and the detail in small print.
 
-use eframe::egui::{self, RichText, Stroke, Ui};
+use eframe::egui::{self, Ui};
 use sccache_dash_api::{Severity, View};
 
 use crate::style;
+use crate::theme;
 
-pub fn section(ui: &mut Ui, view: &View, dark: bool) {
-    style::section(ui, "problems", "Problems", |ui| {
-        if view.problems.is_empty() {
-            ui.label("No problems.");
-            return;
+pub fn section(ui: &mut Ui, view: &View) {
+    let p = theme::ui(ui);
+    if view.problems.is_empty() {
+        // Nothing to alarm: a calm dot in the good colour and the words.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::ITEM + 2.0;
+            style::dot(ui, p.good);
+            ui.label(theme::body("No problems"));
+        });
+        ui.add(egui::Label::new(theme::small(ui, "Nothing needs attention.")).wrap());
+        return;
+    }
+    for (index, problem) in view.problems.iter().enumerate() {
+        if index > 0 {
+            ui.add_space(theme::space::BETWEEN_PARTS);
         }
-        let [_, warn, bad] = style::marks(dark);
-        for problem in &view.problems {
-            let color = match problem.severity {
-                Severity::Error => bad,
-                Severity::Warning => warn,
-            };
-            let kind = match problem.severity {
-                Severity::Error => "Error",
-                Severity::Warning => "Warning",
-            };
-            // As wide as there is room, minus a little (see `banner`).
-            let width = ui.available_rect_before_wrap().width() - 2.0 * 8.0;
-            egui::Frame::NONE
-                .fill(color.gamma_multiply(0.14))
-                .stroke(Stroke::new(1.0, color))
-                .corner_radius(6.0)
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.set_min_width(width - 6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(kind).small().strong().color(color));
-                        ui.label(RichText::new(&problem.title).strong());
-                    });
-                    ui.add(egui::Label::new(&problem.detail).wrap());
-                });
-            ui.add_space(4.0);
-        }
-    });
+        let color = match problem.severity {
+            Severity::Error => p.bad,
+            Severity::Warning => p.warn,
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::ITEM + 2.0;
+            style::dot(ui, color);
+            ui.add(
+                egui::Label::new(
+                    theme::strong(problem.title.clone()).color(color),
+                ),
+            );
+        });
+        ui.add(egui::Label::new(theme::small(ui, problem.detail.clone())).wrap());
+    }
 }

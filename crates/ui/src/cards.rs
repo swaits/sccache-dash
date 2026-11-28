@@ -1,20 +1,20 @@
-//! The six compact cards under the headline: all the same size, tops in a line.
+//! The six stat cards under the headline: all the same size, tops in a line.
 
-use eframe::egui::{self, Color32, RichText, Sense, StrokeKind, Ui};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText};
+
 use sccache_dash_api::{Range, View};
 
 use crate::fmt;
 use crate::style;
+use crate::theme;
 
-/// Every card is exactly this tall and as wide as its share of the row.
-const HEIGHT: f32 = 78.0;
-const MARGIN: f32 = 8.0;
-
-pub fn row(ui: &mut Ui, view: &View, dark: bool) {
+/// The cards in `per_row` per row: six in one row on a wide screen, three in
+/// the two-column layout, two on a phone.
+pub fn row(ui: &mut egui::Ui, view: &View, per_row: usize) {
     let totals = &view.totals;
     let previous = view.previous.as_ref();
     let range = view.range.unwrap_or(Range::Day);
-    let [good, _, bad] = style::marks(dark);
+    let p = theme::ui(ui);
     let requests = totals.requests;
     let cache_errors = totals.errors();
     let cards = [
@@ -37,7 +37,7 @@ pub fn row(ui: &mut Ui, view: &View, dark: bool) {
         Card {
             title: "Timeouts",
             count: totals.timeouts,
-            color: (totals.timeouts > 0).then_some(bad),
+            color: (totals.timeouts > 0).then_some(p.bad),
             detail: String::new(),
             previous: previous.map(|previous| previous.timeouts),
             good_when_up: false,
@@ -45,7 +45,7 @@ pub fn row(ui: &mut Ui, view: &View, dark: bool) {
         Card {
             title: "Cache errors",
             count: cache_errors,
-            color: (cache_errors > 0).then_some(bad),
+            color: (cache_errors > 0).then_some(p.bad),
             detail: format!(
                 "{} read · {} write · {} other",
                 fmt::count(totals.read_errors),
@@ -73,16 +73,29 @@ pub fn row(ui: &mut Ui, view: &View, dark: bool) {
         },
     ];
 
+    let per_row = per_row.max(1);
+    let left = ui.cursor().left();
+    let mut top = ui.cursor().top();
     let width = ui.available_rect_before_wrap().width();
-    let spacing = ui.spacing().item_spacing.x;
-    // Three across where there is room, two on a phone.
-    let per_row = if width >= 700.0 { 3.0 } else { 2.0 };
-    let card_width = (width - spacing * (per_row - 1.0)) / per_row;
-    ui.horizontal_wrapped(|ui| {
-        for card in cards {
-            card.draw(ui, card_width, range, [good, bad]);
+    let card_width = (width - theme::space::PANEL_GAP * (per_row - 1) as f32) / per_row as f32;
+    for line in cards.chunks(per_row) {
+        let mut x = left;
+        for card in line {
+            let change = change(card.count, card.previous, range, card.good_when_up, p);
+            style::card(
+                ui,
+                Rect::from_min_size(Pos2::new(x, top), egui::vec2(card_width, theme::layout::CARD_HEIGHT)),
+                card.title,
+                &fmt::count(card.count),
+                &card.detail,
+                change,
+                card.color.unwrap_or(p.text),
+            );
+            x += card_width + theme::space::PANEL_GAP;
         }
-    });
+        top += theme::layout::CARD_HEIGHT + theme::space::PANEL_GAP;
+    }
+    ui.add_space(top - ui.cursor().top());
 }
 
 struct Card {
@@ -98,61 +111,26 @@ struct Card {
     good_when_up: bool,
 }
 
-impl Card {
-    /// A box of exactly `width` by `HEIGHT`, so every card lines up whatever it says.
-    fn draw(self, ui: &mut Ui, width: f32, range: Range, [good, bad]: [Color32; 2]) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), Sense::hover());
-        let visuals = ui.visuals();
-        ui.painter().rect(
-            rect,
-            6.0,
-            visuals.faint_bg_color,
-            visuals.widgets.noninteractive.bg_stroke,
-            StrokeKind::Inside,
-        );
-        let mut card = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink(MARGIN))
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        card.add(egui::Label::new(RichText::new(self.title).small()).truncate());
-        let color = self.color.unwrap_or_else(|| card.visuals().text_color());
-        card.add(
-            egui::Label::new(RichText::new(fmt::count(self.count)).size(20.0).color(color)).truncate(),
-        );
-        let detail = card.add(
-            egui::Label::new(RichText::new(&self.detail).small().weak()).truncate(),
-        );
-        if !self.detail.is_empty() {
-            detail.on_hover_text(self.detail.clone());
-        }
-        let (change, color) = change(self.count, self.previous, range, self.good_when_up, [good, bad]);
-        card.add(egui::Label::new(RichText::new(change).small().color(color)).truncate());
-    }
-}
-
 /// How a count compares with the period before, and the colour that change deserves.
-fn change(
-    count: u64,
-    previous: Option<u64>,
-    range: Range,
-    good_when_up: bool,
-    [good, bad]: [Color32; 2],
-) -> (String, Color32) {
-    let gray = Color32::GRAY;
+fn change(count: u64, previous: Option<u64>, range: Range, good_when_up: bool, p: &theme::Palette) -> RichText {
     let Some(previous) = previous else {
-        return (String::new(), gray);
+        return RichText::new("").font(egui::FontId::proportional(theme::px::SMALL));
     };
     if previous == 0 {
-        return (if count == 0 { String::new() } else { "was 0 before".into() }, gray);
+        return small_plain(p, if count == 0 { String::new() } else { "was 0 before".into() });
     }
     let change = (count as f64 - previous as f64) / previous as f64 * 100.0;
     if change.abs() < 0.5 {
-        return ("no change".into(), gray);
+        return small_plain(p, "no change".into());
     }
     let better = (change > 0.0) == good_when_up;
-    (
-        format!("{change:+.0}% vs {}", fmt::previous_label(range)),
-        if better { good } else { bad },
-    )
+    RichText::new(format!("{change:+.0}% vs {}", fmt::previous_label(range)))
+        .font(egui::FontId::proportional(theme::px::SMALL))
+        .color(if better { p.good } else { p.bad })
+}
+
+fn small_plain(p: &theme::Palette, text: String) -> RichText {
+    RichText::new(text)
+        .font(egui::FontId::proportional(theme::px::SMALL))
+        .color(p.muted)
 }
