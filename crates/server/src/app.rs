@@ -80,8 +80,10 @@ pub struct State {
     /// handed out for it: a count of the work, which does not depend on how busy the machine is.
     pub views_took: Duration,
     pub views_rows: usize,
-    /// Whether a failure to save, and the first timing, have already been reported.
-    pub reported: bool,
+    /// Whether a failure to save has already been reported.
+    pub warned: bool,
+    /// How many polls have had their timing reported: the first two.
+    pub reported: u8,
 }
 
 /// Whether an sccache server is listening.
@@ -258,8 +260,8 @@ impl Task {
         if let Some(counters) = state.live.as_ref().map(|l| l.snapshot.counters.clone()) {
             match self.history.record(&mut state.tracker, &counters, now) {
                 Ok(()) => {}
-                Err(e) if !state.reported => {
-                    state.reported = true;
+                Err(e) if !state.warned => {
+                    state.warned = true;
                     eprintln!(
                         "sccache-dash: cannot save history to {}: {e}",
                         app.cfg.history.display()
@@ -270,12 +272,14 @@ impl Task {
         }
         let started = Instant::now();
         self.history.take_fetched();
-        self.builds.refresh(&self.history);
+        self.builds.refresh(&self.history, now);
         state.views = view::all(&self.history, &self.builds, &state, now);
         state.views_took = started.elapsed();
         state.views_rows = self.history.take_fetched();
-        if !state.reported {
-            state.reported = true;
+        // Reported for the first two polls: the first reads the build observations and draws the
+        // bootstrap, the second shows what every later poll costs.
+        if state.reported < 2 {
+            state.reported += 1;
             eprintln!(
                 "sccache-dash: {} rows of history in {}; the five views take {:.2} ms and {} rows per poll",
                 self.history.row_count().unwrap_or(0),
