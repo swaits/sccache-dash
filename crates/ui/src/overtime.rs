@@ -18,7 +18,7 @@ pub fn hit_rate(hits: u64, misses: u64) -> Option<f64> {
     (hits + misses > 0).then(|| hits as f64 / (hits + misses) as f64)
 }
 
-pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>) {
+pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>, chart_height: f32) {
     let p = theme::ui(ui);
     filter(ui, view, hidden);
 
@@ -33,11 +33,11 @@ pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>) {
 
     ui.add_space(theme::space::BETWEEN_PARTS);
     part_title(ui, "Hit rate");
-    hit_rate_chart(ui, view, hidden, axes);
+    hit_rate_chart(ui, view, hidden, axes, chart_height);
 
     ui.add_space(theme::space::BETWEEN_PARTS);
     part_title(ui, "Compiles");
-    volume_chart(ui, view, hidden, axes);
+    volume_chart(ui, view, hidden, axes, chart_height);
 }
 
 /// The title of one part of a panel, in the style of a panel title.
@@ -154,6 +154,7 @@ struct Axes {
 fn time_plot<'a>(
     name: &'static str,
     axes: Axes,
+    height: f32,
     readout: impl Fn(&PlotPoint) -> String + 'a,
 ) -> Plot<'a> {
     let (first, last) = (axes.window.0 + axes.tz, axes.window.1 + axes.tz);
@@ -164,7 +165,7 @@ fn time_plot<'a>(
     let label_color = theme::of(axes.dark).muted;
     let (from, to) = (first, last);
     Plot::new(name)
-        .height(theme::drawing::CHART_HEIGHT)
+        .height(height)
         .show_background(false)
         .grid_color(theme::of(axes.dark).grid)
         .allow_scroll(false)
@@ -263,7 +264,7 @@ fn split(bucket: &Bucket, hidden: &[String]) -> (u64, u64) {
     }
 }
 
-fn hit_rate_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
+fn hit_rate_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes, height: f32) {
     let p = theme::ui(ui);
     // One line per stretch of buckets that have a hit rate.
     let mut runs: Vec<Vec<PlotPoint>> = Vec::new();
@@ -286,6 +287,7 @@ fn hit_rate_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
     let plot = time_plot(
         "hit-rate-chart",
         axes,
+        height,
         |point| format!("{} · {:.0}%", fmt::moment_text(point.x.round() as i64), point.y),
     )
     .default_y_bounds(0.0, 100.0)
@@ -323,7 +325,7 @@ fn hit_rate_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
     style::legend(ui, entries);
 }
 
-fn volume_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
+fn volume_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes, height: f32) {
     let p = theme::ui(ui);
     // The tallest stack of one bucket, with a little air above it.
     let top = view
@@ -338,6 +340,7 @@ fn volume_chart(ui: &mut Ui, view: &View, hidden: &[String], axes: Axes) {
     let plot = time_plot(
         "volume-chart",
         axes,
+        height,
         |point| fmt::moment_text(point.x.round() as i64),
     )
     .default_y_bounds(0.0, top)

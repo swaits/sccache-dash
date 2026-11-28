@@ -52,28 +52,32 @@ pub fn section(ui: &mut Ui, view: &View) {
             ),
         ),
     ));
-
-    if !view.not_cached.is_empty() {
-        ui.add_space(theme::space::BETWEEN_PARTS);
-        crate::overtime::part_title(ui, "Why compiles could not be cached");
-        let rows: Vec<Vec<Cell>> = view
-            .not_cached
-            .iter()
-            .map(|(reason, count)| {
-                vec![
-                    Cell::Text(theme::body(reason.clone())),
-                    Cell::Text(theme::number(fmt::count(*count))),
-                    Cell::Text(theme::number(fmt::share(*count, totals.not_cacheable))),
-                ]
-            })
-            .collect();
-        style::table(ui, &["Reason", "Compiles", "Share"], &rows);
-    }
 }
 
-/// How tall the panel is with `reasons` rows in its table.
-pub fn height(reasons: usize) -> f32 {
-    theme::layout::WHERE_FIXED_HEIGHT + reasons as f32 * theme::space::ROW
+/// "Why compiles were not cacheable": the reasons table, one row per reason.
+pub fn reasons(ui: &mut Ui, view: &View) {
+    if view.not_cached.is_empty() {
+        ui.label(theme::small(ui, "Every compile could be cached in this range."));
+        return;
+    }
+    let rows: Vec<Vec<Cell>> = view
+        .not_cached
+        .iter()
+        .map(|(reason, count)| {
+            vec![
+                Cell::Text(theme::body(reason.clone())),
+                Cell::Text(theme::number(fmt::count(*count))),
+                Cell::Text(theme::number(fmt::share(*count, view.totals.not_cacheable))),
+            ]
+        })
+        .collect();
+    style::table(ui, &["Reason", "Compiles", "Share"], &rows);
+}
+
+/// How tall "Why compiles were not cacheable" is with `rows` reasons.
+pub fn reasons_height(rows: usize) -> f32 {
+    let rows = rows.max(1);
+    theme::layout::REASONS_FIXED_HEIGHT + rows as f32 * theme::space::ROW
 }
 
 /// "By language": one row per language, with hits, misses, errors, the hit rate

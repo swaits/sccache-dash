@@ -270,7 +270,7 @@ pub fn segmented(ui: &mut Ui, id_salt: &'static str, labels: &[&str], chosen: us
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let selected = index == chosen;
         let fill = if selected {
-            tint(p.accent, 0.22)
+            p.accent
         } else if response.hovered() {
             p.hover
         } else {
@@ -283,7 +283,7 @@ pub fn segmented(ui: &mut Ui, id_salt: &'static str, labels: &[&str], chosen: us
             painter.vline(segment.left() + 0.5, segment.y_range().shrink(7.0), Stroke::new(1.0, p.border));
         }
         let color = if selected {
-            p.accent
+            p.on_accent
         } else if response.hovered() {
             p.text
         } else {
@@ -419,8 +419,8 @@ pub fn table(ui: &mut Ui, head: &[&str], rows: &[Vec<Cell>]) {
         top += space::ROW;
     }
 
-    // Without a head the rows start at the top; with one, under it.
-    let first = top + if head.is_empty() { 0.0 } else { space::ROW };
+    // The rows start under the head, or at the top when there is none.
+    let first = top;
     for (index, (row, line)) in rows.iter().zip(&galleys).enumerate() {
         top = first + index as f32 * space::ROW;
         if index + 1 < rows.len() {

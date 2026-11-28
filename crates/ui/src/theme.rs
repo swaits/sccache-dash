@@ -42,6 +42,8 @@ pub struct Palette {
     pub not_compile: Color32,
     /// Selected controls.
     pub accent: Color32,
+    /// Text on the accent: what a selected control says.
+    pub on_accent: Color32,
     /// The tint over time nothing was recorded in.
     pub unrecorded: Color32,
     /// The line of the mean, the median and the p90 on a build-time histogram.
@@ -69,6 +71,7 @@ pub const DARK: Palette = Palette {
     unsupported: rgb(0xb08cf0),
     not_compile: rgb(0x4fb3bf),
     accent: rgb(0x5b8def),
+    on_accent: rgb(0xffffff),
     unrecorded: Color32::from_rgba_premultiplied(14, 14, 14, 14),
     mean: rgb(0xe6e9ef),
     median: rgb(0xb08cf0),
@@ -94,6 +97,7 @@ pub const LIGHT: Palette = Palette {
     unsupported: rgb(0x7c5cd6),
     not_compile: rgb(0x1f8a9b),
     accent: rgb(0x3a6fd8),
+    on_accent: rgb(0xffffff),
     unrecorded: Color32::from_rgba_premultiplied(0, 0, 0, 18),
     mean: rgb(0x1b2029),
     median: rgb(0x7c5cd6),
@@ -162,6 +166,8 @@ pub mod space {
     pub const CONTROL_PAD: f32 = 10.0;
     pub const TITLE_SPACING: f32 = 0.8;
     pub const TOOLBAR_NOTE_WIDTH: f32 = 150.0;
+    /// Between a raw counter's key and its value.
+    pub const KEY_VALUE_GAP: f32 = 16.0;
     /// Room under a title before the panel's content.
     pub const UNDER_TITLE: f32 = 8.0;
     /// Room between titled parts of one panel.
@@ -186,23 +192,25 @@ pub mod layout {
     pub const CARD_HEIGHT: f32 = 104.0;
     /// The row of "Where compiles went", "By language" and "Problems". It grows
     /// only when the tables have more rows than this height holds.
-    pub const TRIPTYCH_HEIGHT: f32 = 420.0;
+    pub const TRIPTYCH_HEIGHT: f32 = 232.0;
     /// The row of "Over time" and "Speed".
     pub const CHARTS_HEIGHT: f32 = 516.0;
-    /// "Where compiles went" needs this much beside its reasons table.
-    pub const WHERE_FIXED_HEIGHT: f32 = 304.0;
+    /// "Where compiles went": its bar, legend and the "of the built" line.
+    pub const WHERE_FIXED_HEIGHT: f32 = 244.0;
+    /// "Why compiles were not cacheable" needs this much beside its rows.
+    pub const REASONS_FIXED_HEIGHT: f32 = 90.0;
     /// From this panel width the "By language" table has room for its hit-rate bars.
     pub const LANGUAGE_BARS_FROM: f32 = 380.0;
     /// "By language" needs this much beside its rows.
     pub const LANGUAGES_FIXED_HEIGHT: f32 = 60.0;
     /// "Speed" needs this much beside its histograms.
-    pub const SPEED_FIXED_HEIGHT: f32 = 270.0;
+    pub const SPEED_FIXED_HEIGHT: f32 = 250.0;
     /// "Problems" needs this much beside its problems.
     pub const PROBLEMS_FIXED_HEIGHT: f32 = 60.0;
     /// "Problems" needs this much per problem.
     pub const PROBLEM_HEIGHT: f32 = 62.0;
     /// "Speed" needs this much per language with a histogram.
-    pub const HISTOGRAM_HEIGHT: f32 = 90.0;
+    pub const HISTOGRAM_HEIGHT: f32 = 85.0;
 }
 
 /// Drawings inside panels, in pixels.
