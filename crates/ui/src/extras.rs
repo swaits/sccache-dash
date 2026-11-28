@@ -1,6 +1,6 @@
 //! Extras: the tables sccache only fills in for some setups.
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{RichText, Ui};
 use sccache_dash_api::View;
 
 use crate::style;
@@ -15,17 +15,20 @@ pub fn section(ui: &mut Ui, view: &View) {
                 ui.add_space(6.0);
             }
             ui.label(RichText::new(&extra.title).strong());
-            egui::Grid::new(("extra-table", index))
-                .num_columns(2)
-                .striped(true)
-                .spacing([24.0, 4.0])
-                .show(ui, |ui| {
-                    for (label, value) in &extra.rows {
-                        ui.add(egui::Label::new(label).truncate())
-                            .on_hover_text(label.clone());
-                        ui.add(egui::Label::new(value).wrap());
-                    }
-                });
+            let label_width = if ui.available_rect_before_wrap().width() < 480.0 {
+                104.0
+            } else {
+                160.0
+            };
+            for (label, value) in &extra.rows {
+                style::table_row(
+                    ui,
+                    vec![
+                        style::text_cell(RichText::new(label.as_str()).strong(), label_width, false, false),
+                        style::text_cell(RichText::new(value.as_str()), f32::INFINITY, false, true),
+                    ],
+                );
+            }
         }
     });
 }

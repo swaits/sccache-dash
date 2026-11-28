@@ -32,7 +32,7 @@ impl Answer {
 
 /// Ask for the view of a range.
 pub fn view(range: Range) -> ehttp::Request {
-    ehttp::Request::get(format!("/api/view?range={}", crate::fmt::range_code(range)))
+    ehttp::Request::get(format!("/api/view?range={}", range.code()))
 }
 
 /// Ask the server to zero sccache's counters.

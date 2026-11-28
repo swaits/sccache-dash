@@ -21,14 +21,15 @@ pub fn section(ui: &mut Ui, view: &View, dark: bool) {
                 Severity::Error => "Error",
                 Severity::Warning => "Warning",
             };
-            let width = ui.available_width();
+            // As wide as there is room, minus a little (see `banner`).
+            let width = ui.available_rect_before_wrap().width() - 2.0 * 8.0;
             egui::Frame::NONE
                 .fill(color.gamma_multiply(0.14))
                 .stroke(Stroke::new(1.0, color))
                 .corner_radius(6.0)
                 .inner_margin(8.0)
                 .show(ui, |ui| {
-                    ui.set_width(width - 16.0);
+                    ui.set_min_width(width - 6.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(kind).small().strong().color(color));
                         ui.label(RichText::new(&problem.title).strong());

@@ -17,11 +17,10 @@ pub fn hit_rate(hits: u64, misses: u64) -> Option<f64> {
     (hits + misses > 0).then(|| hits as f64 / (hits + misses) as f64)
 }
 
-pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>, refit: &mut bool, dark: bool) {
+pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>, dark: bool) {
     style::section(ui, "overtime", "Over time", |ui| {
         filter(ui, view, hidden);
 
-        let refit = std::mem::take(refit);
         let tz = fmt::local_offset();
         let step = bucket_step(&view.buckets, view.range);
         let window = view
@@ -38,11 +37,11 @@ pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>, refit: &mut b
 
         let axes = Axes { window, step, tz };
         ui.label(RichText::new("Hit rate").strong());
-        hit_rate_chart(ui, view, hidden, axes, refit, dark);
+        hit_rate_chart(ui, view, hidden, axes, dark);
 
         ui.add_space(6.0);
         ui.label(RichText::new("Compiles").strong());
-        volume_chart(ui, view, hidden, axes, refit, dark);
+        volume_chart(ui, view, hidden, axes, dark);
     });
 }
 
@@ -111,12 +110,12 @@ fn bucket_step(buckets: &[Bucket], range: Option<Range>) -> f64 {
 
 /// A chart with a time axis: clock times as ticks and a readout of where the
 /// pointer is. It can't be zoomed or dragged, so the wheel and a finger keep
-/// scrolling the page.
+/// scrolling the page; that also means it can fit its data afresh every frame,
+/// so new buckets are never cut off.
 fn time_plot<'a>(
     name: &'static str,
     axes: Axes,
     readout: impl Fn(&PlotPoint) -> String + 'a,
-    refit: bool,
 ) -> Plot<'a> {
     let (first, last) = axes.window.unwrap_or((0.0, axes.step));
     let step = axes.step;
@@ -137,11 +136,7 @@ fn time_plot<'a>(
             Corner::LeftTop,
             CoordinatesFormatter::new(move |point: &PlotPoint, _bounds: &PlotBounds| readout(point)),
         );
-    if refit {
-        plot.reset()
-    } else {
-        plot
-    }
+    plot.reset()
 }
 
 fn ticks(from: f64, to: f64, tick: i64) -> Vec<GridMark> {
@@ -216,7 +211,6 @@ fn hit_rate_chart(
     view: &View,
     hidden: &[String],
     axes: Axes,
-    refit: bool,
     dark: bool,
 ) {
     let (step, tz) = (axes.step, axes.tz);
@@ -239,7 +233,6 @@ fn hit_rate_chart(
         "hit-rate-chart",
         axes,
         |point| format!("{} · {:.0}%", fmt::moment_text(point.x.round() as i64), point.y),
-        refit,
     )
     .default_y_bounds(0.0, 100.0)
     .y_axis_formatter(|mark: GridMark, _| format!("{:.0}%", mark.value));
@@ -263,22 +256,30 @@ fn volume_chart(
     view: &View,
     hidden: &[String],
     axes: Axes,
-    refit: bool,
     dark: bool,
 ) {
     let (step, tz) = (axes.step, axes.tz);
+    // The tallest stack of one bucket, with a little air above it.
+    let top = view
+        .buckets
+        .iter()
+        .filter(|bucket| !bucket.gap)
+        .fold(4.0_f64, |top, bucket| {
+            let (hits, misses) = split(bucket, hidden);
+            let other = if hidden.is_empty() { bucket.other } else { 0 };
+            top.max((hits + misses + other) as f64 * 1.1)
+        });
     let plot = time_plot(
         "volume-chart",
         axes,
         |point| fmt::moment_text(point.x.round() as i64),
-        refit,
     )
     .legend(Legend::default().position(Corner::RightTop))
-    .default_y_bounds(0.0, 4.0)
+    .default_y_bounds(0.0, top)
     .y_axis_formatter(|mark: GridMark, _| fmt::count(mark.value.max(0.0).round() as u64));
 
     let width = step * 0.8;
-    let (mut from_cache, mut built, mut other, mut errors) = (vec![], vec![], vec![], vec![]);
+    let (mut from_cache, mut built, mut other) = (vec![], vec![], vec![]);
     let mut any = false;
     for bucket in view.buckets.iter().filter(|bucket| !bucket.gap) {
         let x = (bucket.start + tz) as f64;
@@ -287,7 +288,6 @@ fn volume_chart(
             (&mut from_cache, hits),
             (&mut built, misses),
             (&mut other, bucket.other),
-            (&mut errors, bucket.errors),
         ] {
             if count > 0 {
                 bars.push(Bar::new(x, count as f64));
@@ -309,15 +309,10 @@ fn volume_chart(
             .width(width)
             .color(style::NOT_CACHEABLE)
             .stack_on(&[&built]);
-        let errors = BarChart::new("Errors and timeouts", errors)
-            .width(width)
-            .color(style::ERRORS)
-            .stack_on(&[&other]);
         plot.bar_chart(from_cache);
         plot.bar_chart(built);
         if hidden.is_empty() {
             plot.bar_chart(other);
-            plot.bar_chart(errors);
         }
     });
     if !any {

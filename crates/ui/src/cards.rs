@@ -72,7 +72,7 @@ pub fn row(ui: &mut Ui, view: &View, dark: bool) {
         },
     ];
 
-    let width = ui.available_width();
+    let width = ui.available_rect_before_wrap().width();
     let spacing = ui.spacing().item_spacing.x;
     // Three across where there is room, two on a phone.
     let per_row = if width >= 700.0 { 3.0 } else { 2.0 };
@@ -100,10 +100,12 @@ struct Card {
 impl Card {
     fn draw(self, ui: &mut Ui, width: f32, range: Range, [good, bad]: [Color32; 2]) {
         let margin = 8.0;
+        // Laid out from the top down inside exactly `width`, whatever row it sits in.
+        ui.allocate_ui_with_layout(egui::vec2(width, HEIGHT), egui::Layout::top_down(egui::Align::Min), |ui| {
         egui::Frame::group(ui.style())
             .inner_margin(margin)
             .show(ui, |ui| {
-                ui.set_width(width - 2.0 * margin);
+                ui.set_width(ui.available_rect_before_wrap().width() - 2.0);
                 ui.set_min_height(HEIGHT - 2.0 * margin);
                 ui.add(egui::Label::new(RichText::new(self.title).small()).truncate());
                 let color = self.color.unwrap_or_else(|| ui.visuals().text_color());
@@ -117,6 +119,7 @@ impl Card {
                 let (change, color) = change(self.count, self.previous, range, self.good_when_up, [good, bad]);
                 ui.add(egui::Label::new(RichText::new(change).small().color(color)).truncate());
             });
+        });
     }
 }
 
