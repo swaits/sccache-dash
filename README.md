@@ -39,11 +39,15 @@ that origin is this server, so a web page elsewhere cannot zero the stats.
 
 ## Where history lives
 
-`$XDG_DATA_HOME/sccache-dash/history.jsonl` (`~/.local/share/...` by default): one compact JSON
-line per reading, oldest first, at most one a minute and only when sccache's counters changed,
-plus one every ten minutes so that time with the service running can be told from time it was
-not. A reading is a few hundred bytes. Lines older than 30 days are deleted at startup and once
-a day. Deleting the file loses the history and nothing else.
+`$XDG_DATA_HOME/sccache-dash/history.db` (`~/.local/share/...` by default): one SQLite file. Its
+`readings` table holds one row a minute at most, and only when sccache's counters changed; each
+row is the difference since the row before it, so a range total is one indexed query. Per-language
+counts and not-cacheable reasons sit in their own tables, and `build_obs` holds what the polls saw
+of how long a build of each language takes. A stretch without rows is a gap. Rows older than 30
+days are deleted at startup and once a day. Deleting the file loses the history and nothing else.
+
+The five views (one per range) are made after every poll and kept in memory, so a request never
+waits for the database.
 
 A counter that goes down means sccache reset its counters (`--zero-stats`, or its server
 restarted): the range counts start again from zero there and the chart marks the spot. The first

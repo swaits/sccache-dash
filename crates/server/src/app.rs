@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,38 +13,41 @@ use sccache_dash_api::{Range, View};
 use serde_json::Value;
 use wait_timeout::ChildExt;
 
-use crate::history::{self, Reading};
-use crate::stats::{self, Counters, Snapshot};
+use crate::history::{History, Tracker};
+use crate::stats::{self, Snapshot};
 use crate::view;
 
 /// How often sccache is asked for its counters.
 pub const POLL: Duration = Duration::from_secs(10);
-/// A line is saved when the counters change, and at least this often besides, so that time
-/// with the service running can be told from time it was not.
-pub const HEARTBEAT_SECS: i64 = 600;
-/// Never more than one saved line per minute.
-pub const MIN_LINE_SECS: i64 = 60;
 /// A sccache command that takes longer than this counts as failed.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const PRUNE_EVERY: Duration = Duration::from_secs(86_400);
+/// The ranges a view is kept for, in the order they are cached.
+pub const RANGES: [Range; 5] = [
+    Range::Hour,
+    Range::Day,
+    Range::Week,
+    Range::Month,
+    Range::SinceReset,
+];
 
 pub struct Config {
     /// The sccache command the service runs.
     pub sccache: OsString,
-    /// Where the history is saved.
+    /// The SQLite file the history is saved in.
     pub history: PathBuf,
 }
 
 impl Config {
     /// `SCCACHE_DASH_SCCACHE` names the sccache command (`sccache` when unset); the history
-    /// lives in `$XDG_DATA_HOME/sccache-dash`.
+    /// lives in `$XDG_DATA_HOME/sccache-dash/history.db`.
     pub fn from_env() -> Result<Config, String> {
         let sccache = std::env::var_os("SCCACHE_DASH_SCCACHE").unwrap_or_else(|| "sccache".into());
         let dir = dirs::data_dir()
             .ok_or("cannot find the data directory ($XDG_DATA_HOME, or ~/.local/share)")?;
         Ok(Config {
             sccache,
-            history: dir.join("sccache-dash").join("history.jsonl"),
+            history: dir.join("sccache-dash").join("history.db"),
         })
     }
 }
@@ -52,14 +56,6 @@ pub fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
-}
-
-/// What happened between two consecutive saved readings, dated when the later one was taken.
-pub struct Interval {
-    pub end: i64,
-    /// sccache's counters went back to zero in this interval.
-    pub reset: bool,
-    pub delta: Counters,
 }
 
 /// The last reading sccache answered.
@@ -72,89 +68,74 @@ pub struct Live {
 
 #[derive(Default)]
 pub struct State {
-    /// The saved readings, oldest first.
-    pub readings: Vec<Reading>,
-    /// One per reading after the first.
-    pub intervals: Vec<Interval>,
     pub live: Option<Live>,
     /// sccache's output of the last good reading, as JSON.
     pub raw: Option<Value>,
     pub client_version: Option<String>,
     /// Why there is no live reading.
     pub error: Option<String>,
-    /// Whether a failure to save has already been reported.
-    pub warned: bool,
-}
-
-impl State {
-    /// Adds a reading to the end of the history, with what changed since the one before it.
-    pub fn push(&mut self, reading: Reading) {
-        if let Some(last) = self.readings.last() {
-            let (delta, reset) = reading.c.since(&last.c);
-            self.intervals.push(Interval {
-                end: reading.t,
-                reset,
-                delta,
-            });
-        }
-        self.readings.push(reading);
-    }
-
-    /// Works out again what changed between the saved readings, after they were pruned.
-    pub fn relink(&mut self) {
-        self.intervals = self
-            .readings
-            .windows(2)
-            .map(|w| {
-                let (delta, reset) = w[1].c.since(&w[0].c);
-                Interval {
-                    end: w[1].t,
-                    reset,
-                    delta,
-                }
-            })
-            .collect();
-    }
+    /// What the previous poll and the last saved row saw.
+    pub tracker: Tracker,
+    /// One view per range of [`RANGES`], made after every poll.
+    pub views: Vec<View>,
+    /// How long making those views took at the last poll.
+    pub views_took: Duration,
+    /// Whether a failure to save, and the first timing, have already been reported.
+    pub reported: bool,
 }
 
 pub struct App {
     pub cfg: Config,
     state: Mutex<State>,
-    pruned: Mutex<Instant>,
+    /// Wakes the polling task, as `/api/zero` needs: only that task holds the database.
+    wake: (Sender<()>, Mutex<Option<Receiver<()>>>),
 }
 
 impl App {
-    /// Loads the saved history, deleting what is older than 30 days.
-    pub fn new(cfg: Config, now: i64) -> Result<App, String> {
-        let mut state = State {
-            readings: history::load(&cfg.history),
-            ..State::default()
-        };
-        history::prune(&mut state.readings, &cfg.history, now)
-            .map_err(|e| format!("cannot prune {}: {e}", cfg.history.display()))?;
-        state.relink();
-        let pruned = Mutex::new(Instant::now());
-        Ok(App {
+    pub fn new(cfg: Config) -> App {
+        let (send, receive) = channel();
+        App {
             cfg,
-            state: Mutex::new(state),
-            pruned,
-        })
+            state: Mutex::new(State::default()),
+            wake: (send, Mutex::new(Some(receive))),
+        }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The view made for `range` at the last poll. A request never touches the database.
     pub fn view(&self, range: Range) -> View {
-        view::build(&self.lock(), range, unix_now())
+        let state = self.lock();
+        match state.views.get(index(range)) {
+            Some(view) => view.clone(),
+            None => View {
+                range: Some(range),
+                ..View::default()
+            },
+        }
     }
 
-    pub fn poll(&self) {
-        self.poll_at(unix_now());
+    /// Opens the history for the polling task: what is too old is deleted, and what the
+    /// previous run remembered is taken over.
+    pub fn open_history(&self, now: i64) -> Result<History, String> {
+        let file = self.cfg.history.display().to_string();
+        let history =
+            History::open(&self.cfg.history).map_err(|e| format!("cannot open {file}: {e}"))?;
+        history
+            .prune(now)
+            .map_err(|e| format!("cannot prune {file}: {e}"))?;
+        self.lock().tracker = history.tracker();
+        Ok(history)
     }
 
-    /// Asks sccache for its counters and version, and saves a line when one is due.
-    pub fn poll_at(&self, now: i64) {
+    pub fn poll(&self, history: &History) {
+        self.poll_at(history, unix_now());
+    }
+
+    /// Asks sccache for its counters and version, records what changed, and makes the views.
+    pub fn poll_at(&self, history: &History, now: i64) {
         let version = run(&self.cfg.sccache, &["--version"])
             .ok()
             .and_then(|text| {
@@ -171,27 +152,13 @@ impl App {
         state.client_version = version;
         match read {
             Ok((text, snapshot)) => {
-                let live = Live {
+                state.error = None;
+                state.raw = serde_json::from_str(&text).ok();
+                state.live = Some(Live {
                     at: now,
                     snapshot,
                     raw_text: text,
-                };
-                state.raw = serde_json::from_str(&live.raw_text).ok();
-                let due = match state.readings.last() {
-                    None => true,
-                    Some(last) => {
-                        last.c != live.snapshot.counters || now - last.t >= HEARTBEAT_SECS
-                    }
-                };
-                let too_soon = state
-                    .readings
-                    .last()
-                    .is_some_and(|last| now - last.t < MIN_LINE_SECS);
-                state.error = None;
-                state.live = Some(live);
-                if due && !too_soon {
-                    self.save(&mut state, now);
-                }
+                });
             }
             Err(e) => {
                 state.error = Some(e);
@@ -199,61 +166,82 @@ impl App {
                 state.raw = None;
             }
         }
-    }
-
-    fn save(&self, state: &mut State, now: i64) {
-        let reading = Reading {
-            t: now,
-            c: state
-                .live
-                .as_ref()
-                .map_or_else(Counters::default, |l| l.snapshot.counters.clone()),
-        };
-        match history::append(&self.cfg.history, &reading) {
-            Ok(()) => state.push(reading),
-            Err(e) => {
-                if !state.warned {
-                    state.warned = true;
-                    eprintln!(
-                        "sccache-dash: cannot save history to {}: {e}",
-                        self.cfg.history.display()
-                    );
+        let file = self.cfg.history.display().to_string();
+        if let Some(counters) = state.live.as_ref().map(|l| l.snapshot.counters.clone()) {
+            match history.record(&mut state.tracker, &counters, now) {
+                Ok(()) => {}
+                Err(e) if !state.reported => {
+                    state.reported = true;
+                    eprintln!("sccache-dash: cannot save history to {file}: {e}");
                 }
+                Err(_) => {}
             }
+        }
+        let started = Instant::now();
+        state.views = view::all(history, &state, now);
+        state.views_took = started.elapsed();
+        if !state.reported {
+            state.reported = true;
+            eprintln!(
+                "sccache-dash: {} rows of history in {}; the five views take {:.2} ms per poll",
+                history.row_count().unwrap_or(0),
+                file,
+                state.views_took.as_secs_f64() * 1e3
+            );
         }
     }
 
     /// Runs `sccache --zero-stats`; the saved history stays as it is.
     pub fn zero(&self) -> Result<(), String> {
         run(&self.cfg.sccache, &["--zero-stats"])?;
-        self.poll();
+        // The counters are read again right away by the polling task, which owns the database.
+        let _ = self.wake.0.send(());
         Ok(())
     }
 
-    /// Asks sccache for its counters every [`POLL`] and prunes the history once a day, until
-    /// the process ends.
+    /// Polls sccache every [`POLL`] (sooner when woken) and prunes the history once a day,
+    /// until the process ends. This task alone holds the database.
     pub fn keep_updated(self: Arc<Self>) {
-        thread::spawn(move || loop {
-            self.poll();
-            let mut pruned = self.pruned.lock().unwrap_or_else(PoisonError::into_inner);
-            if pruned.elapsed() >= PRUNE_EVERY {
-                *pruned = Instant::now();
-                let mut state = self.lock();
-                match history::prune(&mut state.readings, &self.cfg.history, unix_now()) {
-                    Ok(_) => state.relink(),
-                    Err(e) if !state.warned => {
-                        state.warned = true;
+        thread::spawn(move || {
+            let history = match self.open_history(unix_now()) {
+                Ok(history) => history,
+                Err(e) => {
+                    eprintln!("sccache-dash: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let wake = self
+                .wake
+                .1
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let mut pruned = Instant::now();
+            loop {
+                self.poll(&history);
+                if pruned.elapsed() >= PRUNE_EVERY {
+                    pruned = Instant::now();
+                    if let Err(e) = history.prune(unix_now()) {
                         eprintln!(
                             "sccache-dash: cannot prune {}: {e}",
                             self.cfg.history.display()
                         );
                     }
-                    Err(_) => {}
+                }
+                match &wake {
+                    Some(receiver) => {
+                        let _ = receiver.recv_timeout(POLL);
+                    }
+                    None => thread::sleep(POLL),
                 }
             }
-            thread::sleep(POLL);
         });
     }
+}
+
+/// Where a range's view is kept.
+fn index(range: Range) -> usize {
+    RANGES.iter().position(|r| *r == range).unwrap_or(1)
 }
 
 /// Runs sccache and returns what it printed; `Err` says why when it is missing, fails or hangs.

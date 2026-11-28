@@ -3,7 +3,7 @@
 use std::process::{Command as Process, Stdio};
 use std::sync::Arc;
 
-use sccache_dash::app::{unix_now, App, Config};
+use sccache_dash::app::{App, Config};
 use sccache_dash::{http, systemd};
 
 const USAGE: &str = "\
@@ -79,7 +79,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 fn serve(port: u16, open: bool) -> Result<(), String> {
-    let app = Arc::new(App::new(Config::from_env()?, unix_now())?);
+    let app = Arc::new(App::new(Config::from_env()?));
     let server = http::listen(port)?;
     let port = http::port_of(&server);
     let url = format!("http://127.0.0.1:{port}");

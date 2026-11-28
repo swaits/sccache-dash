@@ -106,6 +106,13 @@ impl Counters {
         (if reset { self.clone() } else { diff }, reset)
     }
 
+    /// The language of the misses when they were all of one language: (name, misses).
+    pub fn one_missed_language(&self) -> Option<(&str, u64)> {
+        let mut with_misses = self.langs.iter().filter(|(_, v)| v[1] > 0);
+        let (name, v) = with_misses.next()?;
+        with_misses.next().is_none().then(|| (name.as_str(), v[1]))
+    }
+
     /// Adds another set of counters into this one.
     pub fn add(&mut self, other: &Counters) {
         macro_rules! sum {
@@ -422,22 +429,12 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_line_is_small() {
-        let reading = crate::history::Reading {
-            t: 1_764_000_000,
-            c: parse(LIVE).unwrap().counters,
-        };
-        let line = serde_json::to_string(&reading).unwrap();
-        assert!(line.len() < 1024, "{} bytes: {line}", line.len());
-        assert!(
-            line.starts_with("{\"t\":1764000000,\"c\":{\"totals\":{\"requests\":7351"),
-            "{line}"
-        );
-        assert!(line.ends_with("[\"multiple input files\",3]]}}"), "{line}");
-        assert_eq!(
-            serde_json::from_str::<crate::history::Reading>(&line).unwrap(),
-            reading
-        );
+    fn counters_survive_the_round_trip_through_saved_state() {
+        // The totals sccache-dash remembers between polls are saved as JSON.
+        let counters = parse(LIVE).unwrap().counters;
+        let text = serde_json::to_string(&counters).unwrap();
+        assert_eq!(serde_json::from_str::<Counters>(&text).unwrap(), counters);
+        assert!(text.len() < 1024, "{} bytes: {text}", text.len());
     }
 
     #[test]
