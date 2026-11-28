@@ -1,8 +1,10 @@
-//! What the service knows right now, and how it is kept up to date.
+//! What the service knows right now, and how it is kept up to date. One task polls sccache, and
+//! it alone holds the history and makes the views; requests only read what it made.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read};
-use std::path::PathBuf;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,22 +16,18 @@ use serde_json::Value;
 use wait_timeout::ChildExt;
 
 use crate::history::{History, Tracker};
-use crate::stats::{self, Snapshot};
-use crate::view;
+use crate::stats::Snapshot;
+use crate::view::{self, Builds};
 
 /// How often sccache is asked for its counters.
 pub const POLL: Duration = Duration::from_secs(10);
 /// A sccache command that takes longer than this counts as failed.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const PRUNE_EVERY: Duration = Duration::from_secs(86_400);
-/// The ranges a view is kept for, in the order they are cached.
-pub const RANGES: [Range; 5] = [
-    Range::Hour,
-    Range::Day,
-    Range::Week,
-    Range::Month,
-    Range::SinceReset,
-];
+/// When starting sccache's server fails, it is not tried again sooner than this.
+pub const START_EVERY: i64 = 60;
+/// The port sccache's server listens on when `SCCACHE_SERVER_PORT` does not say.
+const SCCACHE_PORT: u16 = 4226;
 
 pub struct Config {
     /// The sccache command the service runs.
@@ -72,32 +70,52 @@ pub struct State {
     /// sccache's output of the last good reading, as JSON.
     pub raw: Option<Value>,
     pub client_version: Option<String>,
-    /// Why there is no live reading.
+    /// Why sccache counts as not running.
     pub error: Option<String>,
     /// What the previous poll and the last saved row saw.
     pub tracker: Tracker,
-    /// One view per range of [`RANGES`], made after every poll.
+    /// One view per range of [`Range::ALL`], made after every poll.
     pub views: Vec<View>,
-    /// How long making those views took at the last poll.
+    /// How long making those views took at the last poll, and how many rows the database
+    /// handed out for it: a count of the work, which does not depend on how busy the machine is.
     pub views_took: Duration,
+    pub views_rows: usize,
     /// Whether a failure to save, and the first timing, have already been reported.
     pub reported: bool,
 }
+
+/// Whether an sccache server is listening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    Running,
+    NotRunning,
+    /// It could not be told; nothing is started then.
+    Unknown,
+}
+
+pub type Prober = Arc<dyn Fn() -> Probe + Send + Sync>;
 
 pub struct App {
     pub cfg: Config,
     state: Mutex<State>,
     /// Wakes the polling task, as `/api/zero` needs: only that task holds the database.
     wake: (Sender<()>, Mutex<Option<Receiver<()>>>),
+    probe: Prober,
 }
 
 impl App {
     pub fn new(cfg: Config) -> App {
+        App::with_probe(cfg, Arc::new(server_listening))
+    }
+
+    /// With a stand-in for the check on sccache's server, as tests need.
+    pub fn with_probe(cfg: Config, probe: Prober) -> App {
         let (send, receive) = channel();
         App {
             cfg,
             state: Mutex::new(State::default()),
             wake: (send, Mutex::new(Some(receive))),
+            probe,
         }
     }
 
@@ -108,86 +126,13 @@ impl App {
     /// The view made for `range` at the last poll. A request never touches the database.
     pub fn view(&self, range: Range) -> View {
         let state = self.lock();
-        match state.views.get(index(range)) {
+        let index = Range::ALL.iter().position(|r| *r == range).unwrap_or(1);
+        match state.views.get(index) {
             Some(view) => view.clone(),
             None => View {
                 range: Some(range),
                 ..View::default()
             },
-        }
-    }
-
-    /// Opens the history for the polling task: what is too old is deleted, and what the
-    /// previous run remembered is taken over.
-    pub fn open_history(&self, now: i64) -> Result<History, String> {
-        let file = self.cfg.history.display().to_string();
-        let history =
-            History::open(&self.cfg.history).map_err(|e| format!("cannot open {file}: {e}"))?;
-        history
-            .prune(now)
-            .map_err(|e| format!("cannot prune {file}: {e}"))?;
-        self.lock().tracker = history.tracker();
-        Ok(history)
-    }
-
-    pub fn poll(&self, history: &History) {
-        self.poll_at(history, unix_now());
-    }
-
-    /// Asks sccache for its counters and version, records what changed, and makes the views.
-    pub fn poll_at(&self, history: &History, now: i64) {
-        let version = run(&self.cfg.sccache, &["--version"])
-            .ok()
-            .and_then(|text| {
-                text.split_whitespace()
-                    .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))
-                    .map(str::to_owned)
-            });
-        let read = run(
-            &self.cfg.sccache,
-            &["--show-stats", "--stats-format", "json"],
-        )
-        .and_then(|text| stats::parse(&text).map(|snapshot| (text, snapshot)));
-        let mut state = self.lock();
-        state.client_version = version;
-        match read {
-            Ok((text, snapshot)) => {
-                state.error = None;
-                state.raw = serde_json::from_str(&text).ok();
-                state.live = Some(Live {
-                    at: now,
-                    snapshot,
-                    raw_text: text,
-                });
-            }
-            Err(e) => {
-                state.error = Some(e);
-                state.live = None;
-                state.raw = None;
-            }
-        }
-        let file = self.cfg.history.display().to_string();
-        if let Some(counters) = state.live.as_ref().map(|l| l.snapshot.counters.clone()) {
-            match history.record(&mut state.tracker, &counters, now) {
-                Ok(()) => {}
-                Err(e) if !state.reported => {
-                    state.reported = true;
-                    eprintln!("sccache-dash: cannot save history to {file}: {e}");
-                }
-                Err(_) => {}
-            }
-        }
-        let started = Instant::now();
-        state.views = view::all(history, &state, now);
-        state.views_took = started.elapsed();
-        if !state.reported {
-            state.reported = true;
-            eprintln!(
-                "sccache-dash: {} rows of history in {}; the five views take {:.2} ms per poll",
-                history.row_count().unwrap_or(0),
-                file,
-                state.views_took.as_secs_f64() * 1e3
-            );
         }
     }
 
@@ -203,8 +148,8 @@ impl App {
     /// until the process ends. This task alone holds the database.
     pub fn keep_updated(self: Arc<Self>) {
         thread::spawn(move || {
-            let history = match self.open_history(unix_now()) {
-                Ok(history) => history,
+            let mut task = match Task::open(&self.cfg.history, unix_now()) {
+                Ok(task) => task,
                 Err(e) => {
                     eprintln!("sccache-dash: {e}");
                     std::process::exit(1);
@@ -218,10 +163,10 @@ impl App {
                 .take();
             let mut pruned = Instant::now();
             loop {
-                self.poll(&history);
+                task.poll(&self, unix_now());
                 if pruned.elapsed() >= PRUNE_EVERY {
                     pruned = Instant::now();
-                    if let Err(e) = history.prune(unix_now()) {
+                    if let Err(e) = task.history.prune(unix_now()) {
                         eprintln!(
                             "sccache-dash: cannot prune {}: {e}",
                             self.cfg.history.display()
@@ -239,9 +184,159 @@ impl App {
     }
 }
 
-/// Where a range's view is kept.
-fn index(range: Range) -> usize {
-    RANGES.iter().position(|r| *r == range).unwrap_or(1)
+/// The polling task's own things: the history, whose connection is not shared, and what it has
+/// learned of build times.
+pub struct Task {
+    pub history: History,
+    builds: Builds,
+    /// When sccache's server was last tried to start, and why it is still not running.
+    started_at: Option<i64>,
+    start_error: Option<String>,
+}
+
+impl Task {
+    /// Opens the history file, deleting what is too old.
+    pub fn open(path: &Path, now: i64) -> Result<Task, String> {
+        let history = History::open(path)?;
+        history
+            .prune(now)
+            .map_err(|e| format!("cannot prune {}: {e}", path.display()))?;
+        Ok(Task::with(history))
+    }
+
+    /// An empty history that is never written to disk, for tests.
+    pub fn memory() -> Task {
+        Task::with(History::memory().expect("an in-memory database"))
+    }
+
+    fn with(history: History) -> Task {
+        Task {
+            history,
+            builds: Builds::new(),
+            started_at: None,
+            start_error: None,
+        }
+    }
+
+    /// Asks sccache for its counters and version, starting its server if none is listening,
+    /// records what changed, and makes the views.
+    pub fn poll(&mut self, app: &App, now: i64) {
+        let version = run(&app.cfg.sccache, &["--version"]).ok().and_then(|text| {
+            text.split_whitespace()
+                .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+                .map(str::to_owned)
+        });
+        let mut read = read_stats(&app.cfg.sccache);
+        // Without a server, `--show-stats` answers with empty counters rather than starting one.
+        let probe = (app.probe)();
+        match (probe, read.is_ok()) {
+            (Probe::NotRunning, true) => match self.start_server(app, now) {
+                Ok(()) => read = read_stats(&app.cfg.sccache),
+                Err(e) => self.start_error = Some(e),
+            },
+            (Probe::Running | Probe::Unknown, _) => self.start_error = None,
+            (Probe::NotRunning, false) => {}
+        }
+        let mut state = app.lock();
+        state.client_version = version;
+        match read {
+            Ok((text, snapshot)) => {
+                state.error = self.start_error.clone();
+                state.raw = serde_json::from_str(&text).ok();
+                state.live = Some(Live {
+                    at: now,
+                    snapshot,
+                    raw_text: text,
+                });
+            }
+            Err(e) => {
+                state.error = Some(e);
+                state.live = None;
+                state.raw = None;
+            }
+        }
+        if let Some(counters) = state.live.as_ref().map(|l| l.snapshot.counters.clone()) {
+            match self.history.record(&mut state.tracker, &counters, now) {
+                Ok(()) => {}
+                Err(e) if !state.reported => {
+                    state.reported = true;
+                    eprintln!(
+                        "sccache-dash: cannot save history to {}: {e}",
+                        app.cfg.history.display()
+                    );
+                }
+                Err(_) => {}
+            }
+        }
+        let started = Instant::now();
+        self.history.take_fetched();
+        self.builds.refresh(&self.history);
+        state.views = view::all(&self.history, &self.builds, &state, now);
+        state.views_took = started.elapsed();
+        state.views_rows = self.history.take_fetched();
+        if !state.reported {
+            state.reported = true;
+            eprintln!(
+                "sccache-dash: {} rows of history in {}; the five views take {:.2} ms and {} rows per poll",
+                self.history.row_count().unwrap_or(0),
+                app.cfg.history.display(),
+                state.views_took.as_secs_f64() * 1e3,
+                state.views_rows
+            );
+        }
+    }
+
+    /// Starts sccache's server when none is listening, at most once a minute. `Err` says why
+    /// there is none, including when an earlier attempt is still being waited out.
+    fn start_server(&mut self, app: &App, now: i64) -> Result<(), String> {
+        if let Some(when) = self.started_at {
+            if now - when < START_EVERY {
+                return Err(self
+                    .start_error
+                    .clone()
+                    .unwrap_or_else(|| "no sccache server is running".to_owned()));
+            }
+        }
+        self.started_at = Some(now);
+        run(&app.cfg.sccache, &["--start-server"])
+            .map(|_| ())
+            .map_err(|e| {
+                format!("no sccache server is running and `sccache --start-server` failed: {e}")
+            })
+    }
+}
+
+fn read_stats(sccache: &OsStr) -> Result<(String, Snapshot), String> {
+    run(sccache, &["--show-stats", "--stats-format", "json"])
+        .and_then(|text| crate::stats::parse(&text).map(|snapshot| (text, snapshot)))
+}
+
+/// Whether an sccache server is listening, found the way its client finds it (`get_addr` in
+/// sccache 0.18): `SCCACHE_SERVER_UDS` names its socket, otherwise it is on 127.0.0.1 at the
+/// port `SCCACHE_SERVER_PORT` gives, 4226 by default. Only a connection is made and closed
+/// again: no request is sent, so nothing is started, read or reset.
+pub fn server_listening() -> Probe {
+    if let Some(path) = std::env::var_os("SCCACHE_SERVER_UDS").filter(|p| !p.is_empty()) {
+        return match std::os::unix::net::UnixStream::connect(path) {
+            Ok(_) => Probe::Running,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+                Probe::NotRunning
+            }
+            Err(_) => Probe::Unknown,
+        };
+    }
+    let port = std::env::var("SCCACHE_SERVER_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(SCCACHE_PORT);
+    match TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(500),
+    ) {
+        Ok(_) => Probe::Running,
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Probe::NotRunning,
+        Err(_) => Probe::Unknown,
+    }
 }
 
 /// Runs sccache and returns what it printed; `Err` says why when it is missing, fails or hangs.

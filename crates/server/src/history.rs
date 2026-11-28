@@ -1,14 +1,17 @@
 //! The saved history in one SQLite file. Each row holds what changed since the row before it,
-//! so that a range total is one indexed `SELECT SUM(...)`. Rows come at most one a minute and
-//! only when sccache's counters changed; a stretch without rows is a gap.
+//! so that a range total is one indexed `SELECT SUM(...)` and the chart one `GROUP BY`. Rows come
+//! at most one a minute and only when sccache's counters changed; a stretch without rows is a gap.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use sccache_dash_api::Totals;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sccache_dash_stats::Observation;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::stats::{Counters, COMPILE};
 
@@ -46,6 +49,14 @@ macro_rules! push {
 const NAMES: &str = each!(names!());
 const DEFS: &str = each!(defs!());
 const SUMS: &str = each!(sums!());
+
+const OTHER_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS reading_languages (t INTEGER NOT NULL, language TEXT NOT NULL, hits INTEGER NOT NULL, misses INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (t, language)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS not_cached (t INTEGER NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (t, reason)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS build_obs (t INTEGER NOT NULL, language TEXT NOT NULL, compiles INTEGER NOT NULL, seconds REAL NOT NULL, PRIMARY KEY (t, language)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS build_obs_language ON build_obs (language);
+CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;";
+
 /// One point of the histogram of build times: the builds of one language that finished between
 /// two polls ten seconds apart.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,7 +78,7 @@ pub struct Tracker {
     pub row_at: i64,
 }
 
-/// One saved row: when it was written, and what had changed since the row before.
+/// What the live reading adds since the last saved row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub t: i64,
@@ -76,8 +87,33 @@ pub struct Row {
     pub delta: Counters,
 }
 
+/// One bucket of the chart as SQLite adds it up; `b` is the bucket's number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BucketRow {
+    pub b: i64,
+    pub reset: bool,
+    /// When the first and the last row in the bucket are dated.
+    pub first: i64,
+    pub last: i64,
+    pub hits: u64,
+    pub misses: u64,
+    pub other: u64,
+    pub errors: u64,
+}
+
+/// One language's hits and misses in one bucket of the chart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BucketLangs {
+    pub b: i64,
+    pub language: String,
+    pub hits: u64,
+    pub misses: u64,
+}
+
 pub struct History {
     conn: Connection,
+    /// How many rows queries have handed out since the last look: a count of the work done.
+    fetched: Cell<usize>,
 }
 
 impl History {
@@ -103,7 +139,19 @@ impl History {
              compilations INTEGER NOT NULL DEFAULT 0, hit_read REAL NOT NULL DEFAULT 0, \
              cache_write REAL NOT NULL DEFAULT 0, compile REAL NOT NULL DEFAULT 0);\n{OTHER_TABLES}"
         ))?;
-        Ok(History { conn })
+        Ok(History {
+            conn,
+            fetched: Cell::new(0),
+        })
+    }
+
+    /// How many rows queries handed out since the last look.
+    pub fn take_fetched(&self) -> usize {
+        self.fetched.replace(0)
+    }
+
+    fn count(&self, rows: usize) {
+        self.fetched.set(self.fetched.get() + rows);
     }
 
     /// Deletes the rows older than [`KEEP_DAYS`], and says how many went.
@@ -151,10 +199,9 @@ impl History {
         if let Some(previous) = &tracker.last_poll {
             let (since, _) = c.since(previous);
             if let Some((language, _)) = since.one_missed_language() {
-                let seconds = since.ns[COMPILE] as f64 / NANOS;
                 self.conn.execute(
                     "INSERT OR REPLACE INTO build_obs (t, language, compiles, seconds) VALUES (?1, ?2, ?3, ?4)",
-                    params![now, language, since.compilations as i64, seconds],
+                    params![now, language, since.compilations as i64, since.ns[COMPILE] as f64 / NANOS],
                 )?;
             }
         }
@@ -166,8 +213,7 @@ impl History {
             }
             Some(base) => {
                 let (diff, reset) = c.since(base);
-                let changed = diff != Counters::default() || reset;
-                if changed && now - tracker.row_at >= MIN_ROW_SECS {
+                if (diff != Counters::default() || reset) && now - tracker.row_at >= MIN_ROW_SECS {
                     self.save(now, &diff, reset)?;
                     tracker.row_base = Some(c.clone());
                     tracker.row_at = now;
@@ -192,9 +238,9 @@ impl History {
         );
         self.conn
             .execute(&sql, params_from_iter(values.iter().map(|v| v.as_ref())))?;
-        let mut langs = self.conn.prepare(
-            "INSERT INTO reading_languages (t, language, hits, misses, errors) VALUES (?1, ?2, ?3, ?4, ?5)",
-        )?;
+        let mut langs = self
+            .conn
+            .prepare("INSERT INTO reading_languages (t, language, hits, misses, errors) VALUES (?1, ?2, ?3, ?4, ?5)")?;
         for (name, v) in &diff.langs {
             langs.execute(params![t, name, v[0] as i64, v[1] as i64, v[2] as i64])?;
         }
@@ -207,21 +253,34 @@ impl History {
         Ok(())
     }
 
-    /// The totals of the rows from `from` (inclusive) to `to` (exclusive): one indexed query.
-    /// `None` when there is no row in that time.
-    pub fn sums(&self, from: i64, to: i64) -> rusqlite::Result<Option<Totals>> {
-        let sql = format!("SELECT COUNT(*){SUMS} FROM readings WHERE t >= ?1 AND t < ?2");
+    /// The counters summed over the rows from `from` (inclusive) to `to` (exclusive): one indexed
+    /// query. `None` when there is no row in that time. Languages and reasons are not part of it.
+    pub fn sums(&self, from: i64, to: i64) -> rusqlite::Result<Option<Counters>> {
+        let sql = format!(
+            "SELECT COUNT(*){SUMS}, SUM(compilations) AS compilations, SUM(hit_read) AS hit_read, \
+             SUM(cache_write) AS cache_write, SUM(compile) AS compile FROM readings WHERE t >= ?1 AND t < ?2"
+        );
+        self.count(1);
         self.conn.query_row(&sql, params![from, to], |row| {
             let rows: i64 = row.get(0)?;
+            let nanos = |name: &str| -> rusqlite::Result<u64> {
+                Ok((row.get::<_, f64>(name)? * NANOS).round().max(0.0) as u64)
+            };
             Ok(if rows > 0 {
-                Some(each!(totals_of!(row)))
+                Some(Counters {
+                    totals: each!(totals_of!(row)),
+                    compilations: row.get::<_, i64>("compilations")?.max(0) as u64,
+                    ns: [nanos("hit_read")?, nanos("cache_write")?, nanos("compile")?],
+                    ..Counters::default()
+                })
             } else {
                 None
             })
         })
     }
 
-    /// The rows from `from` (inclusive) to `to` (exclusive), oldest first.
+    /// The rows from `from` (inclusive) to `to` (exclusive), oldest first, each with what had
+    /// changed since the row before.
     pub fn rows(&self, from: i64, to: i64) -> rusqlite::Result<Vec<Row>> {
         let sql = format!(
             "SELECT t, reset{NAMES}, compilations, hit_read, cache_write, compile FROM readings WHERE t >= ?1 AND t < ?2 ORDER BY t"
@@ -242,10 +301,62 @@ impl History {
                 },
             })
         })?;
-        rows.collect()
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count(rows.len());
+        Ok(rows)
     }
 
-    /// (language, hits, misses, errors) summed over the rows from `from` to `to`.
+    /// The chart's counts, one row per bucket: bucket `b` holds the rows dated from
+    /// `from + b * len` on, for `t` below `to`.
+    pub fn bucket_rows(&self, from: i64, len: i64, to: i64) -> rusqlite::Result<Vec<BucketRow>> {
+        let sql = "SELECT (t - ?1) / ?2 AS b, MAX(reset) != 0 AS reset, MIN(t) AS first, MAX(t) AS last, \
+                     SUM(hits) AS hits, SUM(misses) AS misses, \
+                     SUM(not_cacheable) + SUM(unsupported_compiler) + SUM(not_compile) AS other, \
+                     SUM(read_errors) + SUM(write_errors) + SUM(other_errors) AS errors \
+                     FROM readings WHERE t >= ?1 AND t < ?3 GROUP BY b";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(params![from, len, to], |row| {
+            Ok(BucketRow {
+                b: row.get("b")?,
+                reset: row.get::<_, i64>("reset")? != 0,
+                first: row.get("first")?,
+                last: row.get("last")?,
+                hits: row.get::<_, i64>("hits")?.max(0) as u64,
+                misses: row.get::<_, i64>("misses")?.max(0) as u64,
+                other: row.get::<_, i64>("other")?.max(0) as u64,
+                errors: row.get::<_, i64>("errors")?.max(0) as u64,
+            })
+        })?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count(rows.len());
+        Ok(rows)
+    }
+
+    /// Each language's hits and misses per bucket of the chart.
+    pub fn bucket_languages(
+        &self,
+        from: i64,
+        len: i64,
+        to: i64,
+    ) -> rusqlite::Result<Vec<BucketLangs>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT (t - ?1) / ?2 AS b, language, SUM(hits) AS hits, SUM(misses) AS misses \
+             FROM reading_languages WHERE t >= ?1 AND t < ?3 GROUP BY b, language",
+        )?;
+        let rows = stmt.query_map(params![from, len, to], |row| {
+            Ok(BucketLangs {
+                b: row.get("b")?,
+                language: row.get(1)?,
+                hits: row.get::<_, i64>(2)?.max(0) as u64,
+                misses: row.get::<_, i64>(3)?.max(0) as u64,
+            })
+        })?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count(rows.len());
+        Ok(rows)
+    }
+
+    /// (language, [hits, misses, errors]) summed over the rows from `from` to `to`.
     pub fn languages(&self, from: i64, to: i64) -> rusqlite::Result<Vec<(String, [u64; 3])>> {
         let mut stmt = self.conn.prepare(
             "SELECT language, SUM(hits), SUM(misses), SUM(errors) FROM reading_languages WHERE t >= ?1 AND t < ?2 GROUP BY language ORDER BY language",
@@ -260,27 +371,9 @@ impl History {
                 ],
             ))
         })?;
-        out.collect()
-    }
-
-    /// (t, language, hits, misses) of the rows from `from` to `to`, for the chart.
-    pub fn language_rows(
-        &self,
-        from: i64,
-        to: i64,
-    ) -> rusqlite::Result<Vec<(i64, String, u64, u64)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT t, language, hits, misses FROM reading_languages WHERE t >= ?1 AND t < ?2 ORDER BY t",
-        )?;
-        let out = stmt.query_map(params![from, to], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get::<_, i64>(2)?.max(0) as u64,
-                row.get::<_, i64>(3)?.max(0) as u64,
-            ))
-        })?;
-        out.collect()
+        let out = out.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count(out.len());
+        Ok(out)
     }
 
     /// (reason, count) summed over the rows from `from` to `to`.
@@ -291,21 +384,14 @@ impl History {
         let out = stmt.query_map(params![from, to], |row| {
             Ok((row.get(0)?, row.get::<_, i64>(1)?.max(0) as u64))
         })?;
-        out.collect()
-    }
-
-    /// `requests` summed over the rows from `from` on.
-    pub fn requests_since(&self, from: i64) -> rusqlite::Result<u64> {
-        let sum: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(requests), 0) FROM readings WHERE t >= ?1",
-            [from],
-            |row| row.get(0),
-        )?;
-        Ok(sum.max(0) as u64)
+        let out = out.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count(out.len());
+        Ok(out)
     }
 
     /// When the counters were last seen to be zeroed; `None` when they never were.
     pub fn last_reset(&self) -> rusqlite::Result<Option<i64>> {
+        self.count(1);
         self.conn
             .query_row("SELECT MAX(t) FROM readings WHERE reset != 0", [], |row| {
                 row.get(0)
@@ -314,28 +400,59 @@ impl History {
 
     /// The oldest row there is.
     pub fn first_row(&self) -> rusqlite::Result<Option<i64>> {
+        self.count(1);
         self.conn
             .query_row("SELECT MIN(t) FROM readings", [], |row| row.get(0))
     }
 
     /// How many rows there are, all told.
     pub fn row_count(&self) -> rusqlite::Result<usize> {
-        self.conn
-            .query_row("SELECT COUNT(*) FROM readings", [], |row| row.get(0))
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM readings", [], |row| {
+                row.get::<_, i64>(0)
+            })? as usize)
     }
 
-    /// (seconds spent compiling, compiles) seen for each language, from the build observations.
-    pub fn build_time_totals(&self) -> rusqlite::Result<BTreeMap<String, (f64, u64)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT language, SUM(seconds), SUM(compiles) FROM build_obs GROUP BY language",
+    /// `requests` summed over the rows from `from` on.
+    pub fn requests_since(&self, from: i64) -> rusqlite::Result<u64> {
+        self.count(1);
+        let sum: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(requests), 0) FROM readings WHERE t >= ?1",
+            [from],
+            |row| row.get(0),
         )?;
-        let out = stmt.query_map([], |row| {
+        Ok(sum.max(0) as u64)
+    }
+
+    /// How many build observations there are and when the newest one is dated: one row, to tell
+    /// whether they changed.
+    pub fn build_obs_stamp(&self) -> rusqlite::Result<(i64, i64)> {
+        self.count(1);
+        self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(t), 0) FROM build_obs",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// The build observations dated after `after`: (language, what was seen).
+    pub fn build_obs_after(&self, after: i64) -> rusqlite::Result<Vec<(String, Observation)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT language, compiles, seconds FROM build_obs WHERE t > ?1 ORDER BY t")?;
+        let out = stmt.query_map([after], |row| {
             Ok((
                 row.get(0)?,
-                (row.get::<_, f64>(1)?, row.get::<_, i64>(2)?.max(0) as u64),
+                Observation {
+                    compiles: row.get::<_, i64>(1)?.max(0) as u64,
+                    seconds: row.get(2)?,
+                },
             ))
         })?;
-        out.collect()
+        let out = out.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count(out.len());
+        Ok(out)
     }
 
     /// The build-time observations, per language and oldest first: the raw data of the histogram.
@@ -359,13 +476,7 @@ impl History {
                 .or_default()
                 .push(obs);
         }
+        self.count(by_language.values().map(Vec::len).sum());
         Ok(by_language)
     }
 }
-
-const OTHER_TABLES: &str = "
-CREATE TABLE IF NOT EXISTS reading_languages (t INTEGER NOT NULL, language TEXT NOT NULL, hits INTEGER NOT NULL, misses INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (t, language)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS not_cached (t INTEGER NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (t, reason)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS build_obs (t INTEGER NOT NULL, language TEXT NOT NULL, compiles INTEGER NOT NULL, seconds REAL NOT NULL, PRIMARY KEY (t, language)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS build_obs_language ON build_obs (language);
-CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;";

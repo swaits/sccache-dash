@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 sccache-dash-api = { path = "../api" }
+sccache-dash-stats = { path = "../stats" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny_http = "0.12"
