@@ -1,13 +1,14 @@
-//! The six compact cards under the headline.
+//! The six compact cards under the headline: all the same size, tops in a line.
 
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, Color32, RichText, Sense, StrokeKind, Ui};
 use sccache_dash_api::{Range, View};
 
 use crate::fmt;
 use crate::style;
 
-/// Every card is this tall, whatever it has to say.
+/// Every card is exactly this tall and as wide as its share of the row.
 const HEIGHT: f32 = 78.0;
+const MARGIN: f32 = 8.0;
 
 pub fn row(ui: &mut Ui, view: &View, dark: bool) {
     let totals = &view.totals;
@@ -98,28 +99,35 @@ struct Card {
 }
 
 impl Card {
+    /// A box of exactly `width` by `HEIGHT`, so every card lines up whatever it says.
     fn draw(self, ui: &mut Ui, width: f32, range: Range, [good, bad]: [Color32; 2]) {
-        let margin = 8.0;
-        // Laid out from the top down inside exactly `width`, whatever row it sits in.
-        ui.allocate_ui_with_layout(egui::vec2(width, HEIGHT), egui::Layout::top_down(egui::Align::Min), |ui| {
-        egui::Frame::group(ui.style())
-            .inner_margin(margin)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_rect_before_wrap().width() - 2.0);
-                ui.set_min_height(HEIGHT - 2.0 * margin);
-                ui.add(egui::Label::new(RichText::new(self.title).small()).truncate());
-                let color = self.color.unwrap_or_else(|| ui.visuals().text_color());
-                ui.add(egui::Label::new(RichText::new(fmt::count(self.count)).size(20.0).color(color)).truncate());
-                let detail = ui.add(
-                    egui::Label::new(RichText::new(&self.detail).small().weak()).truncate(),
-                );
-                if !self.detail.is_empty() {
-                    detail.on_hover_text(self.detail.clone());
-                }
-                let (change, color) = change(self.count, self.previous, range, self.good_when_up, [good, bad]);
-                ui.add(egui::Label::new(RichText::new(change).small().color(color)).truncate());
-            });
-        });
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), Sense::hover());
+        let visuals = ui.visuals();
+        ui.painter().rect(
+            rect,
+            6.0,
+            visuals.faint_bg_color,
+            visuals.widgets.noninteractive.bg_stroke,
+            StrokeKind::Inside,
+        );
+        let mut card = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink(MARGIN))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        card.add(egui::Label::new(RichText::new(self.title).small()).truncate());
+        let color = self.color.unwrap_or_else(|| card.visuals().text_color());
+        card.add(
+            egui::Label::new(RichText::new(fmt::count(self.count)).size(20.0).color(color)).truncate(),
+        );
+        let detail = card.add(
+            egui::Label::new(RichText::new(&self.detail).small().weak()).truncate(),
+        );
+        if !self.detail.is_empty() {
+            detail.on_hover_text(self.detail.clone());
+        }
+        let (change, color) = change(self.count, self.previous, range, self.good_when_up, [good, bad]);
+        card.add(egui::Label::new(RichText::new(change).small().color(color)).truncate());
     }
 }
 

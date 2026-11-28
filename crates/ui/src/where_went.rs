@@ -48,15 +48,26 @@ pub fn section(ui: &mut Ui, view: &View, _dark: bool) {
         if !view.not_cached.is_empty() {
             ui.add_space(6.0);
             ui.label(RichText::new("Why compiles could not be cached").strong());
+            let heading = |text: &'static str, share: f32, right: bool| {
+                style::text_cell(RichText::new(text).small().weak(), share, right, false)
+            };
+            style::table_row(
+                ui,
+                vec![
+                    heading("Reason", f32::INFINITY, false),
+                    heading("Compiles", 0.16, true),
+                    heading("Share", 0.12, true),
+                ],
+            );
             for (reason, count) in &view.not_cached {
                 style::table_row(
                     ui,
                     vec![
                         style::text_cell(RichText::new(reason.as_str()), f32::INFINITY, false, false),
-                        style::text_cell(RichText::new(fmt::count(*count)), 72.0, true, false),
+                        style::text_cell(RichText::new(fmt::count(*count)), 0.16, true, false),
                         style::text_cell(
                             RichText::new(fmt::share(*count, totals.not_cacheable)),
-                            56.0,
+                            0.12,
                             true,
                             false,
                         ),
@@ -73,28 +84,28 @@ pub fn section(ui: &mut Ui, view: &View, _dark: bool) {
     });
 }
 
+/// Column shares for the language table: name, hits, misses, errors, hit rate.
+/// The bar takes what is left, so the columns line up at every width.
+const LANGUAGE_COLUMNS: [f32; 5] = [0.2, 0.16, 0.16, 0.13, 0.12];
+
 /// One row per language: hits, misses, errors, hit rate and a small bar.
 fn languages(ui: &mut Ui, view: &View) {
     let dark = ui.visuals().dark_mode;
     let text_color = ui.visuals().text_color();
     let [_, _, bad] = style::marks(dark);
-    // Narrower cells on a phone, so the whole row fits.
-    let (name, hits, misses, errors, rate) = if ui.available_rect_before_wrap().width() < 480.0 {
-        (68.0, 56.0, 64.0, 52.0, 48.0)
-    } else {
-        (130.0, 80.0, 80.0, 72.0, 76.0)
+    let [name, hits, misses, errors, rate] = LANGUAGE_COLUMNS;
+    let bar = style::leftover(ui, LANGUAGE_COLUMNS.iter().sum(), 6) - style::ROW_SPACING;
+    let heading = |text: &'static str, share: f32, right: bool| {
+        style::text_cell(RichText::new(text).small().weak(), share, right, false)
     };
-    let widths = [name, hits, misses, errors, rate];
-    let bar = (style::leftover(ui, &widths) - style::ROW_SPACING).max(0.0);
-    let weak = |text: &'static str, width| style::text_cell(RichText::new(text).small().weak(), width, true, false);
     style::table_row(
         ui,
         vec![
-            style::text_cell(RichText::new("").small(), name, false, false),
-            weak("Hits", hits),
-            weak("Misses", misses),
-            weak("Errors", errors),
-            weak("Hit rate", rate),
+            heading("", name, false),
+            heading("Hits", hits, true),
+            heading("Misses", misses, true),
+            heading("Errors", errors, true),
+            heading("Hit rate", rate, true),
             (f32::INFINITY, egui::Align::Min, Box::new(|_ui| {})),
         ],
     );
