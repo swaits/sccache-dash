@@ -147,7 +147,11 @@ impl Builds {
         self.draws = Resampled::new(&obs);
         self.times = times;
         self.stamp = Some(stamp);
-        self.drawn_at = Some(now);
+        // Drawing nothing is free, so it does not start the minute's wait: the first
+        // observations are drawn at the very next poll.
+        if stamp.0 > 0 {
+            self.drawn_at = Some(now);
+        }
     }
 
     /// Time saved for one range's hits, from the draws already made.

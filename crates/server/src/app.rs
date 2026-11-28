@@ -194,6 +194,8 @@ pub struct Task {
     /// When sccache's server was last tried to start, and why it is still not running.
     started_at: Option<i64>,
     start_error: Option<String>,
+    /// Whether the totals the last run remembered have been put back into the shared state.
+    resumed: bool,
 }
 
 impl Task {
@@ -217,6 +219,7 @@ impl Task {
             builds: Builds::new(),
             started_at: None,
             start_error: None,
+            resumed: false,
         }
     }
 
@@ -240,6 +243,12 @@ impl Task {
             (Probe::NotRunning, false) => {}
         }
         let mut state = app.lock();
+        if !self.resumed {
+            // Carry on where the last run stopped: its running totals are the base that the work
+            // not yet in a row is counted from, so a restart neither drops it nor counts it twice.
+            self.resumed = true;
+            state.tracker = self.history.tracker();
+        }
         state.client_version = version;
         match read {
             Ok((text, snapshot)) => {
