@@ -8,3 +8,7 @@ test:
 
 run:
     cargo run -p sccache-dash
+
+# Screenshots of the whole page at the 3, 2 and 1 column widths; read them before merging a page change.
+shots url="http://127.0.0.1:8226/" out="target/shots":
+    prlimit --core=1:1 -- node scripts/shots.js {{url}} {{out}}
