@@ -34,10 +34,16 @@ pub struct Config {
     pub sccache: OsString,
     /// The SQLite file the history is saved in.
     pub history: PathBuf,
+    /// Whether to start sccache's server when none is listening. Off unless asked for: a
+    /// server started from here has this program's environment, not the builds', so it can
+    /// come up with another cache size or folder, and sccache trims the cache to the size
+    /// it is started with.
+    pub start_sccache: bool,
 }
 
 impl Config {
-    /// `SCCACHE_DASH_SCCACHE` names the sccache command (`sccache` when unset); the history
+    /// `SCCACHE_DASH_SCCACHE` names the sccache command (`sccache` when unset);
+    /// `SCCACHE_DASH_START_SCCACHE=1` lets it start sccache's server; the history
     /// lives in `$XDG_DATA_HOME/sccache-dash/history.db`.
     pub fn from_env() -> Result<Config, String> {
         let sccache = std::env::var_os("SCCACHE_DASH_SCCACHE").unwrap_or_else(|| "sccache".into());
@@ -46,6 +52,7 @@ impl Config {
         Ok(Config {
             sccache,
             history: dir.join("sccache-dash").join("history.db"),
+            start_sccache: std::env::var_os("SCCACHE_DASH_START_SCCACHE").is_some_and(|v| v == "1"),
         })
     }
 }
@@ -299,9 +306,12 @@ impl Task {
         }
     }
 
-    /// Starts sccache's server when none is listening, at most once a minute. `Err` says why
+    /// Starts sccache's server when none is listening and that was asked for, at most once a minute. `Err` says why
     /// there is none, including when an earlier attempt is still being waited out.
     fn start_server(&mut self, app: &App, now: i64) -> Result<(), String> {
+        if !app.cfg.start_sccache {
+            return Err("no sccache server is running; your next build starts it".to_owned());
+        }
         if let Some(when) = self.started_at {
             if now - when < START_EVERY {
                 return Err(self

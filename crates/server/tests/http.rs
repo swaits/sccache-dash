@@ -91,6 +91,7 @@ esac
         Config {
             sccache: self.script.clone().into(),
             history: self.history.clone(),
+            start_sccache: true,
         }
     }
 }
@@ -442,6 +443,30 @@ fn old_rows_are_deleted_at_startup() {
             || fake.history.with_extension("db-shm").exists(),
         "WAL mode is on"
     );
+}
+
+#[test]
+fn a_missing_sccache_server_is_left_alone_unless_starting_was_asked_for() {
+    let fake = Fake::new();
+    fake.down();
+    let app = App::with_probe(
+        Config {
+            start_sccache: false,
+            ..fake.config()
+        },
+        fake.probe(),
+    );
+    let mut task = Task::memory();
+
+    task.poll(&app, NOW);
+    task.poll(&app, NOW + 120);
+    let calls = fake.calls();
+    assert!(!calls.iter().any(|c| c == "--start-server"), "{calls:?}");
+    assert!(app
+        .lock()
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("your next build starts it")));
 }
 
 #[test]
