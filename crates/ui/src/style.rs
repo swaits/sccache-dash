@@ -71,7 +71,7 @@ pub fn cells(ui: &Ui, height: f32, spans: &[usize]) -> Vec<Rect> {
 
 /// Close a row of panels drawn at `rects`: the cursor moves below the tallest.
 pub fn end_row(ui: &mut Ui, rects: &[Rect]) {
-    let bottom = rects.iter().map(|rect| rect.bottom()).fold(0.0, f32::max);
+    let bottom = crate::fmt::lowest(rects.iter().map(|rect| rect.bottom()), ui.cursor().top());
     let left = rects.first().map_or(ui.cursor().left(), |rect| rect.left());
     ui.allocate_rect(
         Rect::from_min_max(Pos2::new(left, ui.cursor().top()), Pos2::new(ui.cursor().right(), bottom)),
