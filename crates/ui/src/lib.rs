@@ -114,7 +114,7 @@ mod tests {
             { "name": "Rust", "hits": 229, "misses": 3256, "errors": 0 },
             { "name": "C/C++", "hits": 2082, "misses": 0, "errors": 0 }
         ],
-        "not_cached": [["crate-type", 621], ["incremental", 105]],
+        "not_cached": [{"reason": "crate-type", "count": 621, "name": "Programs and libraries that get linked", "meaning": "m", "action": "a", "fixable": false}, {"reason": "incremental", "count": 105, "name": "n", "meaning": "m", "action": "a", "fixable": true}],
         "buckets": [
             { "start": 1764290000, "hits": 10, "misses": 5, "other": 1, "errors": 0, "saved_seconds": 60.0,
               "languages": [["Rust", 10, 5]], "reset": false, "gap": false },
@@ -140,7 +140,8 @@ mod tests {
         assert_eq!(view.time_saved.interval_90, Some((9700.0, 12600.0)));
         assert_eq!(view.build_times[0].bins[1].compiles, 980);
         assert_eq!(view.build_times[1].compiles, 0);
-        assert_eq!(view.not_cached[0], ("crate-type".to_owned(), 621));
+        assert_eq!((view.not_cached[0].reason.as_str(), view.not_cached[0].count), ("crate-type", 621));
+        assert!(view.not_cached[1].fixable);
         assert_eq!(view.buckets[1].gap, true);
         assert_eq!(view.extras[0].rows[0].1, "2");
     }
