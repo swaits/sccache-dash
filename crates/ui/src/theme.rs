@@ -197,8 +197,8 @@ pub mod layout {
     pub const CHARTS_HEIGHT: f32 = 516.0;
     /// "Where compiles went": its bar, legend and the "of the built" line.
     pub const WHERE_FIXED_HEIGHT: f32 = 244.0;
-    /// "Why compiles were not cacheable" needs this much beside its rows.
-    pub const REASONS_FIXED_HEIGHT: f32 = 90.0;
+    /// "Why compiles were not cacheable" needs this much beside its reasons: padding, title and the room under it.
+    pub const REASONS_FIXED_HEIGHT: f32 = 66.0;
     /// From this panel width the "By language" table has room for its hit-rate bars.
     pub const LANGUAGE_BARS_FROM: f32 = 380.0;
     /// "By language" needs this much beside its rows.
@@ -207,8 +207,6 @@ pub mod layout {
     pub const SPEED_FIXED_HEIGHT: f32 = 250.0;
     /// "Problems" needs this much beside its problems.
     pub const PROBLEMS_FIXED_HEIGHT: f32 = 60.0;
-    /// "Problems" needs this much per problem.
-    pub const PROBLEM_HEIGHT: f32 = 62.0;
     /// "Speed" needs this much per language with a histogram.
     pub const HISTOGRAM_HEIGHT: f32 = 85.0;
 }

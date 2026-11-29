@@ -2,11 +2,12 @@
 //! after every poll and kept; a request never waits for the database.
 
 use sccache_dash_api::{
-    Bucket, BuildTimes, Language, Problem, Range, Server, Severity, Status, TimeSaved, Timing, View,
+    Bucket, BuildTimes, Language, NotCached, Problem, Range, Server, Severity, Status, TimeSaved, Timing, View,
 };
 use sccache_dash_stats::{LanguageHits, Observation, Resampled, Saved};
 use serde_json::Value;
 
+use crate::advice;
 use crate::app::State;
 use crate::history::{BucketLangs, BucketRow, History, Row};
 use crate::pretty;
@@ -433,6 +434,35 @@ fn buckets(chart: Chart<'_>, now: i64, builds: &Builds, hit_read: f64, live: boo
     out
 }
 
+/// What a low hit rate means and what to try. Everything said about why a Rust compile misses
+/// is what sccache 0.18.0's hash key for Rust (src/compiler/rust.rs, `generate_hash_key`) is
+/// made of, and was checked by building the same crate twice, in two directories, through a
+/// throwaway server.
+fn low_hit_rate_detail(name: &str, hits: u64, n: u64, reasons: &[NotCached]) -> String {
+    let mut text = format!(
+        "Only {}% of {} {name} compiles came from the cache, so most were rebuilt.",
+        pretty::pct(hits as f64 / n as f64),
+        pretty::thousands(n)
+    );
+    if let Some((lost, top)) = advice::fixable_loss(reasons) {
+        text.push_str(&format!(
+            " Not counted in that rate: {} compiles were not cached at all for reasons you can fix; the biggest is \"{}\" ({}). {}",
+            pretty::thousands(lost),
+            top.name,
+            pretty::thousands(top.count),
+            top.action
+        ));
+    }
+    if name == "Rust" {
+        text.push_str(
+            " sccache 0.18.0 misses when anything in the compile's hash key differs from an earlier build: the rustc version, every argument (RUSTFLAGS, features, profile, cargo's metadata hash), every CARGO_* environment variable except CARGO_MAKEFLAGS, CARGO_BUILD_JOBS, CARGO_ENCODED_RUSTFLAGS and CARGO_REGISTRIES_*, the environment variables rustc lists in its dep-info, the contents of the source files and dependency libraries, and the directory the compile runs in. So the same crate built in two directories (two git worktrees) misses, and so does a different CARGO_TARGET_DIR set in the environment; the --target-dir flag does not.",
+        );
+    } else {
+        text.push_str(" sccache's counters do not say why a compile missed.");
+    }
+    text
+}
+
 fn problems(c: &Counters, server: &Server) -> Vec<Problem> {
     let t = &c.totals;
     let (mut errors, mut warnings) = (Vec::new(), Vec::new());
@@ -492,15 +522,12 @@ fn problems(c: &Counters, server: &Server) -> Vec<Problem> {
         .map(|(name, v)| (name, v[0], v[0] + v[1]))
         .collect();
     low.sort_by(|a, b| (a.1 * b.2).cmp(&(b.1 * a.2)).then_with(|| a.0.cmp(b.0)));
+    let reasons = advice::describe(&c.not_cached);
     for (name, hits, n) in low {
         warnings.push(problem(
             Severity::Warning,
             format!("{name} hit rate {}%", pretty::pct(hits as f64 / n as f64)),
-            format!(
-                "Only {}% of {} {name} compiles came from the cache, so most were rebuilt; a different toolchain, compiler flags or environment makes sccache miss, so compare those between two builds.",
-                pretty::pct(hits as f64 / n as f64),
-                pretty::thousands(n)
-            ),
+            low_hit_rate_detail(name, hits, n, &reasons),
         ));
     }
     if let (Some(size), Some(max)) = (server.cache_size, server.max_cache_size) {
@@ -678,8 +705,7 @@ fn compute(
             .cmp(&(a.hits + a.misses))
             .then_with(|| a.name.cmp(&b.name))
     });
-    let mut not_cached = counters.not_cached.clone();
-    not_cached.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let not_cached = advice::describe(&counters.not_cached);
 
     let mut view = View {
         range: Some(range),
@@ -1052,11 +1078,15 @@ mod tests {
                 errors: 0
             }
         );
+        let order: Vec<&str> = v.not_cached.iter().map(|r| r.reason.as_str()).collect();
         assert_eq!(
-            v.not_cached[0],
-            ("crate-type".to_owned(), 621),
-            "largest reason first"
+            order,
+            ["incremental", "multiple input files", "crate-type", "-o", "-", "missing input", "missing emit"],
+            "reasons you can fix first, then the expected ones, each largest first"
         );
+        assert_eq!((v.not_cached[0].count, v.not_cached[0].fixable), (105, true));
+        assert_eq!(v.not_cached[2].count, 621);
+        assert!(!v.not_cached[2].fixable);
         assert_eq!(v.raw, serde_json::from_str::<Value>(LIVE).unwrap());
     }
 
@@ -1450,7 +1480,25 @@ mod tests {
         );
         assert!(rate(vec![("Rust", [4, 46, 0])]).problems[0]
             .detail
-            .starts_with("Only 8% of 50 Rust compiles came from the cache, so most were rebuilt;"));
+            .starts_with("Only 8% of 50 Rust compiles came from the cache, so most were rebuilt."));
+        let detail = seen(
+            |s| {
+                s.counters.langs = vec![("Rust".to_owned(), [4, 46, 0])];
+                s.counters.not_cached = vec![("incremental".to_owned(), 30), ("crate-type".to_owned(), 90)];
+            },
+            "0.18.0",
+        )
+        .problems[0]
+            .detail
+            .clone();
+        assert!(
+            detail.contains("30 compiles were not cached at all for reasons you can fix")
+                && detail.contains("\"Incremental compilation is on\" (30)")
+                && detail.contains("CARGO_INCREMENTAL=0")
+                && detail.contains("the directory the compile runs in")
+                && !detail.contains("Programs and libraries"),
+            "{detail}"
+        );
         assert!(
             rate(vec![("Rust", [19, 30, 0])]).problems.is_empty(),
             "49 compiles is too few to say"
@@ -1545,8 +1593,9 @@ mod tests {
         assert!(
             all.problems
                 .iter()
-                .all(|p| p.detail.split(". ").count() == 1 && p.detail.ends_with('.')),
-            "each detail is one sentence: {:?}",
+                .all(|p| p.detail.ends_with('.')
+                    && (p.title.contains("hit rate") || p.detail.split(". ").count() == 1)),
+            "each detail is one sentence, except the hit-rate one that says what to change: {:?}",
             all.problems
         );
     }

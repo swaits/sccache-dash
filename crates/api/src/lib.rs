@@ -78,8 +78,9 @@ pub struct View {
     pub build_times: Vec<BuildTimes>,
     /// Sorted by hits + misses, largest first.
     pub languages: Vec<Language>,
-    /// Why compiles were not cacheable, largest first, e.g. ("crate-type", 562).
-    pub not_cached: Vec<(String, u64)>,
+    /// Why compiles were not cacheable: reasons you can fix first, then expected ones,
+    /// each largest first.
+    pub not_cached: Vec<NotCached>,
     /// Oldest first, evenly spaced, at most 120.
     pub buckets: Vec<Bucket>,
     /// Most serious first. Empty means no problems.
@@ -90,6 +91,22 @@ pub struct View {
     pub raw: serde_json::Value,
     /// The text "Copy Summary" puts on the clipboard.
     pub summary_markdown: String,
+}
+
+/// One reason sccache gave for not caching a compile, with what to do about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotCached {
+    /// Exactly as sccache words it, e.g. "crate-type".
+    pub reason: String,
+    pub count: u64,
+    /// A plain name, e.g. "Incremental compilation is on".
+    pub name: String,
+    /// One sentence on what the reason means.
+    pub meaning: String,
+    /// What to change, or why nothing needs changing.
+    pub action: String,
+    /// True when a setting you control would make these compiles cacheable.
+    pub fixable: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
