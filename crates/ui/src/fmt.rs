@@ -9,6 +9,13 @@ pub fn previous_label(range: Range) -> String {
     format!("previous {}", label.strip_prefix("last ").unwrap_or(label))
 }
 
+/// The lowest edge of a row of panels: the largest of their `bottoms`, or
+/// `empty` when there are none. The bottoms are screen positions, so they are
+/// negative while the row is scrolled above the top of the window.
+pub fn lowest(bottoms: impl IntoIterator<Item = f32>, empty: f32) -> f32 {
+    bottoms.into_iter().reduce(f32::max).unwrap_or(empty)
+}
+
 /// Whole-number percentages of `parts` that add up to exactly 100, giving the
 /// leftovers of rounding to the largest shares. All zero when nothing is counted.
 pub fn shares(parts: &[u64]) -> Vec<u64> {
@@ -228,6 +235,15 @@ pub fn hidden_after_all<'a>(ticked: bool, languages: impl Iterator<Item = &'a st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_scrolled_above_the_window_still_ends_at_its_own_bottom() {
+        // Rows closed by their lowest panel: the same answer wherever the page is scrolled.
+        assert_eq!(lowest([260.0, 300.0, 280.0], 0.0), 300.0);
+        assert_eq!(lowest([-340.0, -300.0, -320.0], 0.0), -300.0);
+        assert_eq!(lowest([-17250.0, -17210.5], 0.0), -17210.5);
+        assert_eq!(lowest([], 42.0), 42.0);
+    }
 
     #[test]
     fn counts_have_thousands_separators() {
