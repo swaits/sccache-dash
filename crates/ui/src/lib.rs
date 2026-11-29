@@ -1,6 +1,7 @@
 //! The sccache-dash dashboard page. `trunk` compiles this to WebAssembly and
 //! the sccache-dash server serves it at http://127.0.0.1:8226.
 
+pub mod disclosure;
 pub mod fmt;
 
 // Drawing needs eframe, which is only built for the browser so far; the rest
