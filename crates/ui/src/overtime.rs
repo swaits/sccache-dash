@@ -51,14 +51,7 @@ fn filter(ui: &mut Ui, view: &View, hidden: &mut Vec<String>) {
         ui.spacing_mut().item_spacing.x = theme::space::PANEL_GAP;
         let mut all = hidden.is_empty();
         if ui.checkbox(&mut all, "All languages").changed() {
-            *hidden = if all {
-                view.languages
-                    .iter()
-                    .map(|language| language.name.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            *hidden = fmt::hidden_after_all(all, view.languages.iter().map(|l| l.name.as_str()));
         }
         for language in &view.languages {
             let mut ticked = !hidden.iter().any(|name| name == &language.name);

@@ -215,6 +215,16 @@ pub fn tick_label(unix: i64, step: i64) -> String {
     }
 }
 
+/// What is hidden after the "All languages" box changes: ticked shows every
+/// language, cleared hides them all.
+pub fn hidden_after_all<'a>(ticked: bool, languages: impl Iterator<Item = &'a str>) -> Vec<String> {
+    if ticked {
+        Vec::new()
+    } else {
+        languages.map(str::to_owned).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +286,12 @@ mod tests {
         assert_eq!(shares(&[0, 0]), [0, 0]);
         let parts = [3254, 3256, 829, 14, 13];
         assert_eq!(shares(&parts).iter().sum::<u64>(), 100);
+    }
+
+    #[test]
+    fn all_languages_box_turns_them_back_on() {
+        let names = ["Rust", "C/C++"];
+        assert_eq!(hidden_after_all(true, names.into_iter()), Vec::<String>::new());
+        assert_eq!(hidden_after_all(false, names.into_iter()), vec!["Rust", "C/C++"]);
     }
 }
