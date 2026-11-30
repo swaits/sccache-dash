@@ -1,4 +1,4 @@
-//! The six stat cards under the headline: all the same size, tops in a line.
+//! The six counters under the headline: one quiet strip, all cells the same size, tops in a line.
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText};
 
@@ -77,25 +77,32 @@ pub fn row(ui: &mut egui::Ui, view: &View, per_row: usize) {
     let left = ui.cursor().left();
     let mut top = ui.cursor().top();
     let width = ui.available_rect_before_wrap().width();
-    let card_width = (width - theme::space::PANEL_GAP * (per_row - 1) as f32) / per_row as f32;
-    for line in cards.chunks(per_row) {
-        let mut x = left;
-        for card in line {
+    let cell_width = width / per_row as f32;
+    let height = theme::layout::STRIP_ROW_HEIGHT;
+    let rule = egui::Stroke::new(1.0, p.border);
+    ui.painter().hline(left..=left + width, top + 0.5, rule);
+    for (line_index, line) in cards.chunks(per_row).enumerate() {
+        if line_index > 0 {
+            ui.painter().hline(left..=left + width, top + 0.5, egui::Stroke::new(1.0, p.grid));
+        }
+        for (index, card) in line.iter().enumerate() {
             let change = change(card.count, card.previous, range, card.good_when_up, p);
             style::card(
                 ui,
-                Rect::from_min_size(Pos2::new(x, top), egui::vec2(card_width, theme::layout::CARD_HEIGHT)),
+                Rect::from_min_size(Pos2::new(left + index as f32 * cell_width, top), egui::vec2(cell_width, height)),
+                index == 0,
                 card.title,
                 &fmt::count(card.count),
                 &card.detail,
                 change,
                 card.color.unwrap_or(p.text),
             );
-            x += card_width + theme::space::PANEL_GAP;
         }
-        top += theme::layout::CARD_HEIGHT + theme::space::PANEL_GAP;
+        top += height;
     }
+    ui.painter().hline(left..=left + width, top - 0.5, rule);
     ui.add_space(top - ui.cursor().top());
+    ui.add_space(theme::space::PANEL_GAP);
 }
 
 struct Card {

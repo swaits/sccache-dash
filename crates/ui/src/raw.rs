@@ -1,6 +1,6 @@
 //! Raw counters: the sccache stats exactly as the server read them, as compact
 //! key/value lines that flow in columns. The panel opens and closes; it starts
-//! open.
+//! closed, as one line.
 
 use std::cell::Cell;
 
@@ -44,7 +44,7 @@ fn columns(inner: f32) -> usize {
 /// How tall the panel is when it is `width` wide: its title and, when open,
 /// its lines.
 pub fn height(view: &View, width: f32, open: bool) -> f32 {
-    let title = theme::space::ROW + theme::space::UNDER_TITLE + 2.0 * (theme::space::PANEL_PADDING + 1.0);
+    let title = theme::space::ROW + theme::space::UNDER_TITLE + 2.0 * theme::space::PANEL_PAD_Y;
     if !open {
         return title - theme::space::UNDER_TITLE + theme::space::LINE;
     }
@@ -54,14 +54,14 @@ pub fn height(view: &View, width: f32, open: bool) -> f32 {
         leaves(&view.raw, String::new(), &mut out);
         lines = out.len();
     }
-    let inner = width - 2.0 * (theme::space::PANEL_PADDING + 1.0);
+    let inner = width - 2.0 * theme::space::PANEL_PADDING;
     title + lines.div_ceil(columns(inner)) as f32 * theme::space::ROW
 }
 
 /// The panel at `rect`; its title opens and closes it. Returns the rect it took.
 pub fn section(ui: &mut Ui, view: &View, rect: Rect) -> Rect {
-    let id = egui::Id::unique("raw-counters-open");
-    let open = Cell::new(ui.ctx().data_mut(|data| data.get_temp::<bool>(id)).unwrap_or(true));
+    let id = egui::Id::new("raw-counters-open");
+    let open = Cell::new(ui.ctx().data_mut(|data| data.get_temp::<bool>(id)).unwrap_or(false));
     let (_, taken) = style::panel_titled(
         ui,
         rect,

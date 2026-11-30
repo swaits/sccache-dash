@@ -18,25 +18,25 @@ pub fn hit_rate(hits: u64, misses: u64) -> Option<f64> {
     (hits + misses > 0).then(|| hits as f64 / (hits + misses) as f64)
 }
 
-pub fn section(ui: &mut Ui, view: &View, hidden: &mut Vec<String>, chart_height: f32) {
-    let p = theme::ui(ui);
-    filter(ui, view, hidden);
-
-    let tz = fmt::local_offset() as f64;
+fn axes_of(view: &View, dark: bool) -> Axes {
     let step = bucket_step(&view.buckets, view.range);
-    let axes = Axes {
+    Axes {
         window: range_window(view, step),
         step,
-        tz,
-        dark: p.dark,
-    };
+        tz: fmt::local_offset() as f64,
+        dark,
+    }
+}
 
-    ui.add_space(theme::space::BETWEEN_PARTS);
-    part_title(ui, "Hit rate");
+/// The body of the "Hit rate over time" panel.
+pub fn hit_rate_panel(ui: &mut Ui, view: &View, hidden: &[String], chart_height: f32) {
+    let axes = axes_of(view, theme::ui(ui).dark);
     hit_rate_chart(ui, view, hidden, axes, chart_height);
+}
 
-    ui.add_space(theme::space::BETWEEN_PARTS);
-    part_title(ui, "Compiles");
+/// The body of the "Compiles over time" panel.
+pub fn volume_panel(ui: &mut Ui, view: &View, hidden: &[String], chart_height: f32) {
+    let axes = axes_of(view, theme::ui(ui).dark);
     volume_chart(ui, view, hidden, axes, chart_height);
 }
 
@@ -46,7 +46,7 @@ pub fn part_title(ui: &mut Ui, text: &str) {
 }
 
 /// Checkboxes that narrow both charts to some languages.
-fn filter(ui: &mut Ui, view: &View, hidden: &mut Vec<String>) {
+pub fn filter(ui: &mut Ui, view: &View, hidden: &mut Vec<String>) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::PANEL_GAP;
         let mut all = hidden.is_empty();

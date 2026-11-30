@@ -135,7 +135,7 @@ fn blocks(ui: &Ui, view: &View, width: f32) -> Vec<Block> {
 }
 
 /// A triangle in the muted colour: pointing right when closed, down when open.
-fn chevron(painter: &egui::Painter, center: egui::Pos2, open: bool, color: Color32) {
+pub(crate) fn chevron(painter: &egui::Painter, center: egui::Pos2, open: bool, color: Color32) {
     let h = CHEVRON / 2.0;
     let points = if open {
         vec![center + egui::vec2(-h, -h / 2.0), center + egui::vec2(h, -h / 2.0), center + egui::vec2(0.0, h / 2.0 + 1.0)]
@@ -184,7 +184,7 @@ pub fn reasons(ui: &mut Ui, view: &View) {
         let side = theme::drawing::SEVERITY_DOT;
         let dot = if reason.fixable { p.warn } else { p.not_cacheable };
         let name_top = row.top() + (block.row - block.name.size().y) / 2.0;
-        painter.circle_filled(egui::pos2(row.left() + side / 2.0, row.center().y), side / 2.0, dot);
+        painter.rect_filled(egui::Rect::from_center_size(egui::pos2(row.left() + side / 2.0, row.center().y), egui::vec2(side, side)), 0.0, dot);
         painter.galley(egui::pos2(row.left() + indent, name_top), block.name.clone(), p.text);
         let chevron_left = row.right() - CHEVRON;
         chevron(painter, egui::pos2(chevron_left + CHEVRON / 2.0, row.center().y), block.open, p.muted);
@@ -210,7 +210,7 @@ pub fn reasons(ui: &mut Ui, view: &View) {
 
 /// How tall "Why compiles were not cacheable" is in a panel `panel_width` wide.
 pub fn reasons_height(ui: &Ui, view: &View, panel_width: f32) -> f32 {
-    let inner = panel_width - 2.0 * (theme::space::PANEL_PADDING + 1.0);
+    let inner = panel_width - 2.0 * theme::space::PANEL_PADDING;
     let entries: Vec<_> = blocks(ui, view, inner).iter().map(Block::entry).collect();
     let list = disclosure::list_height(&entries, theme::space::LINE, theme::space::ITEM, SEPARATOR);
     theme::layout::REASONS_FIXED_HEIGHT + list.max(theme::space::ROW)

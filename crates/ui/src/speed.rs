@@ -19,8 +19,8 @@ pub fn section(ui: &mut Ui, view: &View) {
     let timing = view.timing;
     let rows = [
         ("Cache fetch (a hit)", timing.avg_hit_read_ms, p.from_cache),
-        ("Cache write", timing.avg_cache_write_ms, p.built),
-        ("Compile one crate", timing.avg_compile_ms, p.muted),
+        ("Cache write", timing.avg_cache_write_ms, p.muted),
+        ("Compile one crate", timing.avg_compile_ms, p.built),
     ];
     for (label, ms, color) in rows {
         ui.horizontal(|ui| {
@@ -67,7 +67,7 @@ pub fn section(ui: &mut Ui, view: &View) {
         "There are no timings to compare in this range.".to_owned()
     };
     ui.add_space(theme::space::ITEM);
-    ui.add(egui::Label::new(theme::strong(sentence)).wrap());
+    ui.add(egui::Label::new(theme::strong(sentence).color(p.hero)).wrap());
     ui.add(
         egui::Label::new(
             theme::small(

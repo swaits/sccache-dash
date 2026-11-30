@@ -92,7 +92,7 @@ pub fn rule(ui: &mut Ui) {
 
 // ---- Panels and cards ----
 
-/// A panel with a title, at `rect`: panel colour, a 1 px border, 8 px corners.
+/// A panel with a title, at `rect`: no fill and no box, a hairline across its top.
 /// It comes out at least as tall as `rect`; the rect it took is returned second.
 pub fn panel<R>(ui: &mut Ui, rect: Rect, title: &str, body: impl FnOnce(&mut Ui) -> R) -> (R, Rect) {
     let text = theme::title(ui, title).text().to_owned();
@@ -114,29 +114,20 @@ pub fn panel_titled<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> (R, Rect) {
     let p = p(ui);
-    let pad = space::PANEL_PADDING + 1.0;
+    let pad = egui::vec2(space::PANEL_PADDING, space::PANEL_PAD_Y);
     let mut inner = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink(pad))
+            .max_rect(rect.shrink2(pad))
             .layout(Layout::top_down(Align::Min)),
     );
-    inner.set_width((rect.width() - 2.0 * pad).max(0.0));
-    inner.set_min_height((rect.height() - 2.0 * pad).max(0.0));
+    inner.set_width((rect.width() - 2.0 * pad.x).max(0.0));
+    inner.set_min_height((rect.height() - 2.0 * pad.y).max(0.0));
     inner.spacing_mut().item_spacing = egui::vec2(space::ITEM, space::LINE);
-    // A placeholder goes under the content now and is filled with the panel once
-    // its height is known, so a body that needs more room still sits on it.
-    let background = ui.painter().add(Shape::Noop);
     title(&mut inner);
     inner.add_space(space::UNDER_TITLE);
     let value = body(&mut inner);
-    let taken = inner.min_rect().expand(pad);
-    ui.painter().set(
-        background,
-        Shape::Vec(vec![
-            Shape::rect_filled(taken, space::PANEL_RADIUS, p.panel),
-            Shape::rect_stroke(taken, space::PANEL_RADIUS, Stroke::new(1.0, p.border), StrokeKind::Inside),
-        ]),
-    );
+    let taken = inner.min_rect().expand2(pad);
+    ui.painter().hline(taken.x_range(), taken.top() + 0.5, Stroke::new(1.0, p.border));
     (value, taken)
 }
 
@@ -204,25 +195,22 @@ pub fn toggling_title(ui: &mut Ui, title: &str, open: &mut bool) -> bool {
     *open
 }
 
-/// One stat card: a small upper-case label, the number in mono, one line of
-/// small print and the change against the period before. Exactly `rect`.
-pub fn card(ui: &mut Ui, rect: Rect, label: &str, number: &str, detail: &str, change: RichText, color: Color32) {
+/// One cell of the counter strip: a small upper-case label, the number in mono, one line of
+/// small print and the change against the period before. Exactly `rect`; a hairline stands at
+/// its left unless it is the first of its row.
+pub fn card(ui: &mut Ui, rect: Rect, first: bool, label: &str, number: &str, detail: &str, change: RichText, color: Color32) {
     let p = p(ui);
     ui.allocate_rect(rect, Sense::hover());
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        space::PANEL_RADIUS,
-        p.panel,
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
+    let inset = if first { 0.0 } else { 16.0 };
+    if !first {
+        ui.painter().vline(rect.left() + 0.5, rect.y_range().shrink(10.0), Stroke::new(1.0, p.grid));
+    }
+    let inner_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + inset, rect.top() + 10.0),
+        Pos2::new(rect.right() - 8.0, rect.bottom() - 6.0),
     );
-    let mut inner = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink(space::CARD_PADDING + 1.0))
-            .layout(Layout::top_down(Align::Min)),
-    );
-    inner.set_width(rect.width() - 2.0 * (space::CARD_PADDING + 1.0));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect).layout(Layout::top_down(Align::Min)));
+    inner.set_width(inner_rect.width());
     inner.spacing_mut().item_spacing = egui::vec2(space::ITEM, 1.0);
     inner.add(egui::Label::new(theme::title(ui, label)).truncate());
     inner.add(
@@ -353,8 +341,11 @@ pub fn table(ui: &mut Ui, head: &[&str], rows: &[Vec<Cell>]) {
     }
     // The label column takes the slack, and gives first when the table is too
     // wide (after a bar column, which can shrink to a stub).
+    // The table reaches `pad` past both edges, so the first column's text and the last
+    // column's numbers line up with the panel's own edges.
+    let width_cells = width + 2.0 * pad;
     let whole: f32 = natural.iter().sum();
-    let slack = width - whole;
+    let slack = width_cells - whole;
     if slack >= 0.0 {
         natural[0] += slack;
     } else {
@@ -378,7 +369,7 @@ pub fn table(ui: &mut Ui, head: &[&str], rows: &[Vec<Cell>]) {
     }
     let lefts: Vec<f32> = natural
         .iter()
-        .scan(ui.cursor().left(), |left, size| {
+        .scan(ui.cursor().left() - pad, |left, size| {
             let at = *left;
             *left += size;
             Some(at)
@@ -441,7 +432,7 @@ pub fn table(ui: &mut Ui, head: &[&str], rows: &[Vec<Cell>]) {
                         Pos2::new(place.left() + pad + side / 2.0, place.center().y),
                         egui::vec2(side, side),
                     );
-                    ui.painter().rect_filled(square, 2.0, *color);
+                    ui.painter().rect_filled(square, 0.0, *color);
                     let (galley, text) = &line[column];
                     if let Some(galley) = galley {
                         let text_place = Rect::from_min_max(
@@ -476,12 +467,12 @@ pub fn meter(ui: &mut Ui, height: f32, fraction: f64, fill: Color32) {
 pub fn fill_bar(ui: &mut Ui, rect: Rect, fraction: f64, fill: Color32) {
     let p = p(ui);
     let painter = ui.painter();
-    painter.rect_filled(rect, rect.height() / 2.0, p.track);
+    painter.rect_filled(rect, 0.0, p.track);
     let width = rect.width() * fraction.clamp(0.0, 1.0) as f32;
     if width > 0.5 {
         painter.rect_filled(
             Rect::from_min_max(rect.min, Pos2::new(rect.left() + width, rect.bottom())),
-            rect.height() / 2.0,
+            0.0,
             fill,
         );
     }
@@ -498,14 +489,14 @@ pub fn stacked_bar(ui: &mut Ui, parts: &[(&'static str, u64, Color32)], total: u
         Sense::hover(),
     );
     let painter = ui.painter();
-    painter.rect_filled(rect, 3.0, p.track);
+    painter.rect_filled(rect, 0.0, p.track);
     let mut x = rect.left();
     let mut tip = String::new();
     for (name, part, color) in parts {
         let width = if total > 0 { rect.width() * *part as f64 as f32 / total as f32 } else { 0.0 };
         if width > 0.0 {
             let part_rect = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(x + width, rect.bottom()));
-            painter.rect_filled(part_rect, 3.0, *color);
+            painter.rect_filled(part_rect, 0.0, *color);
             x += width;
             tip.push_str(&format!(
                 "{name}: {} ({})\n",
@@ -523,22 +514,16 @@ pub fn stacked_bar(ui: &mut Ui, parts: &[(&'static str, u64, Color32)], total: u
 pub fn hit_bar(ui: &mut Ui, rect: Rect, hits: u64, misses: u64) {
     let p = p(ui);
     let painter = ui.painter();
-    painter.rect_filled(rect, rect.height() / 2.0, p.track);
+    painter.rect_filled(rect, 0.0, p.track);
     let total = hits + misses;
     if total > 0 {
         let hit_width = rect.width() * hits as f32 / total as f32;
         painter.rect_filled(
             Rect::from_min_max(rect.min, Pos2::new(rect.left() + hit_width, rect.bottom())),
-            rect.height() / 2.0,
+            0.0,
             p.from_cache,
         );
     }
-}
-
-pub fn dot(ui: &mut Ui, color: Color32) {
-    let side = theme::drawing::SEVERITY_DOT;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
-    ui.painter().circle_filled(rect.center(), side / 2.0, color);
 }
 
 /// A trend line one point per bucket, drawn in a strip `height` tall. `None`
@@ -635,7 +620,7 @@ pub fn key(ui: &mut Ui, mark: Mark) {
 /// The key to a chart, drawn under it so it never sits on the data.
 pub fn legend(ui: &mut Ui, entries: Vec<(Mark, String)>) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = space::PANEL_GAP + 2.0;
+        ui.spacing_mut().item_spacing.x = 14.0;
         for (mark, text) in entries {
             key(ui, mark);
             let response = ui.add(egui::Label::new(theme::small(ui, text.clone())).truncate());

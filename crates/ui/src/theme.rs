@@ -44,6 +44,8 @@ pub struct Palette {
     pub accent: Color32,
     /// Text on the accent: what a selected control says.
     pub on_accent: Color32,
+    /// Amber as text and lines: the hero figures and key lines (darker in the light theme to pass contrast).
+    pub hero: Color32,
     /// The tint over time nothing was recorded in.
     pub unrecorded: Color32,
     /// The line of the mean, the median and the p90 on a build-time histogram.
@@ -54,54 +56,56 @@ pub struct Palette {
 
 pub const DARK: Palette = Palette {
     dark: true,
-    page: rgb(0x0e1116),
-    panel: rgb(0x161a22),
-    border: rgb(0x232936),
-    text: rgb(0xe6e9ef),
-    muted: rgb(0x8a93a5),
-    grid: rgb(0x1f2530),
-    track: rgb(0x0b0e13),
-    hover: rgb(0x1f2530),
-    good: rgb(0x3fb950),
-    warn: rgb(0xd29922),
-    bad: rgb(0xf85149),
-    from_cache: rgb(0x4cc38a),
+    page: rgb(0x0f0f10),
+    panel: rgb(0x161617),
+    border: rgb(0x2a2a2c),
+    text: rgb(0xe8e6e1),
+    muted: rgb(0x8f8d87),
+    grid: rgb(0x1f1f21),
+    track: rgb(0x1b1b1d),
+    hover: rgb(0x1f1f21),
+    good: rgb(0x3ecf8e),
+    warn: rgb(0xffb000),
+    bad: rgb(0xff5f56),
+    from_cache: rgb(0x3ecf8e),
     built: rgb(0x5b8def),
-    not_cacheable: rgb(0x8a93a5),
-    unsupported: rgb(0xb08cf0),
-    not_compile: rgb(0x4fb3bf),
-    accent: rgb(0x5b8def),
-    on_accent: rgb(0xffffff),
+    not_cacheable: rgb(0x8a8a8f),
+    unsupported: rgb(0x5f5f64),
+    not_compile: rgb(0x424246),
+    accent: rgb(0xffb000),
+    on_accent: rgb(0x0f0f10),
+    hero: rgb(0xffb000),
     unrecorded: Color32::from_rgba_premultiplied(14, 14, 14, 14),
-    mean: rgb(0xe6e9ef),
-    median: rgb(0xb08cf0),
-    p90: rgb(0x4fb3bf),
+    mean: rgb(0xe8e6e1),
+    median: rgb(0xffb000),
+    p90: rgb(0x8a8a8f),
 };
 
 pub const LIGHT: Palette = Palette {
     dark: false,
-    page: rgb(0xf5f6f8),
-    panel: rgb(0xffffff),
-    border: rgb(0xdfe3ea),
-    text: rgb(0x1b2029),
-    muted: rgb(0x5d6675),
-    grid: rgb(0xeceff4),
-    track: rgb(0xeef0f4),
-    hover: rgb(0xf0f2f6),
-    good: rgb(0x1a7f37),
-    warn: rgb(0x9a6700),
-    bad: rgb(0xcf222e),
-    from_cache: rgb(0x2a9150),
-    built: rgb(0x3a6fd8),
-    not_cacheable: rgb(0x6b7484),
-    unsupported: rgb(0x7c5cd6),
-    not_compile: rgb(0x1f8a9b),
-    accent: rgb(0x3a6fd8),
-    on_accent: rgb(0xffffff),
-    unrecorded: Color32::from_rgba_premultiplied(0, 0, 0, 18),
-    mean: rgb(0x1b2029),
-    median: rgb(0x7c5cd6),
-    p90: rgb(0x1f8a9b),
+    page: rgb(0xf6f3ec),
+    panel: rgb(0xfffdf8),
+    border: rgb(0xd5cfc1),
+    text: rgb(0x1d1b17),
+    muted: rgb(0x6a655b),
+    grid: rgb(0xe6e1d6),
+    track: rgb(0xebe6da),
+    hover: rgb(0xe9e4d8),
+    good: rgb(0x1a8f5a),
+    warn: rgb(0xb87400),
+    bad: rgb(0xc62f26),
+    from_cache: rgb(0x1f9d63),
+    built: rgb(0x2f63d0),
+    not_cacheable: rgb(0x7a766c),
+    unsupported: rgb(0xa39f94),
+    not_compile: rgb(0xc2beb2),
+    accent: rgb(0xffb000),
+    on_accent: rgb(0x1d1b17),
+    hero: rgb(0x8a5600),
+    unrecorded: Color32::from_rgba_premultiplied(0, 0, 0, 16),
+    mean: rgb(0x1d1b17),
+    median: rgb(0x8a5600),
+    p90: rgb(0x7a766c),
 };
 
 /// The palette of the theme being drawn.
@@ -138,20 +142,24 @@ pub mod px {
     /// Small print.
     pub const SMALL: f32 = 11.0;
     /// The number on a stat card.
-    pub const CARD_NUMBER: f32 = 24.0;
+    pub const CARD_NUMBER: f32 = 22.0;
     /// The three figures of the headline panel.
-    pub const HEADLINE: f32 = 40.0;
+    pub const HEADLINE: f32 = 56.0;
 }
 
 /// Space in pixels.
 pub mod space {
     pub const PAGE_MARGIN: f32 = 16.0;
     /// Between panels, and between cards.
-    pub const PANEL_GAP: f32 = 12.0;
-    pub const PANEL_PADDING: f32 = 16.0;
-    pub const CARD_PADDING: f32 = 12.0;
-    pub const PANEL_RADIUS: f32 = 8.0;
-    pub const CONTROL_RADIUS: f32 = 6.0;
+    pub const PANEL_GAP: f32 = 24.0;
+    /// Between the controls of the top bar.
+    pub const TOOL_GAP: f32 = 8.0;
+    /// Panels have no side padding: their content lines up with the hairline above it.
+    pub const PANEL_PADDING: f32 = 0.0;
+    /// Room between a panel's top hairline and its title, and under its content.
+    pub const PANEL_PAD_Y: f32 = 12.0;
+    pub const PANEL_RADIUS: f32 = 0.0;
+    pub const CONTROL_RADIUS: f32 = 2.0;
     /// Between items that follow each other in a panel.
     pub const ITEM: f32 = 8.0;
     /// Between lines of one paragraph.
@@ -162,8 +170,8 @@ pub mod space {
     pub const CELL_PAD: f32 = 8.0;
     /// The narrowest the label column of a table gets before its text is cut.
     pub const LABEL_MIN: f32 = 72.0;
-    pub const CONTROL_HEIGHT: f32 = 28.0;
-    pub const CONTROL_PAD: f32 = 10.0;
+    pub const CONTROL_HEIGHT: f32 = 24.0;
+    pub const CONTROL_PAD: f32 = 9.0;
     pub const TITLE_SPACING: f32 = 0.8;
     pub const TOOLBAR_NOTE_WIDTH: f32 = 150.0;
     /// Between a raw counter's key and its value.
@@ -180,47 +188,42 @@ pub mod layout {
     pub const THREE_COLUMNS_FROM: f32 = 1100.0;
     /// From this width it has two; below it, one.
     pub const TWO_COLUMNS_FROM: f32 = 700.0;
-    /// Below this width the toolbar's actions go on a second line.
-    pub const TOOLBAR_TWO_LINES_BELOW: f32 = 1240.0;
     /// How many columns of key/value lines the raw counters run in, per page column.
     pub const RAW_LINE_WIDTH: f32 = 400.0;
 
-    pub const TOOLBAR_HEIGHT: f32 = 28.0;
-    pub const HEADLINE_HEIGHT: f32 = 216.0;
-    /// A headline figure: the number, its caption, the trend line and two lines of small print.
-    pub const FIGURE_HEIGHT: f32 = 124.0;
-    pub const CARD_HEIGHT: f32 = 104.0;
-    /// The row of "Where compiles went", "By language" and "Problems". It grows
-    /// only when the tables have more rows than this height holds.
-    pub const TRIPTYCH_HEIGHT: f32 = 232.0;
-    /// The row of "Over time" and "Speed".
-    pub const CHARTS_HEIGHT: f32 = 516.0;
+    pub const TOOLBAR_HEIGHT: f32 = 24.0;
+    /// The hero band on a wide page: caption row, one row of figures and the storage line.
+    pub const HEADLINE_HEIGHT: f32 = 296.0;
+    /// A hero figure: the number, its caption, the trend line and two lines of small print.
+    pub const FIGURE_HEIGHT: f32 = 176.0;
+    /// One row of the counter strip.
+    pub const STRIP_ROW_HEIGHT: f32 = 92.0;
     /// "Where compiles went": its bar, legend and the "of the built" line.
-    pub const WHERE_FIXED_HEIGHT: f32 = 244.0;
+    pub const WHERE_FIXED_HEIGHT: f32 = 212.0;
     /// "Why compiles were not cacheable" needs this much beside its reasons: padding, title and the room under it.
-    pub const REASONS_FIXED_HEIGHT: f32 = 66.0;
+    pub const REASONS_FIXED_HEIGHT: f32 = 56.0;
     /// From this panel width the "By language" table has room for its hit-rate bars.
     pub const LANGUAGE_BARS_FROM: f32 = 380.0;
     /// "By language" needs this much beside its rows.
-    pub const LANGUAGES_FIXED_HEIGHT: f32 = 60.0;
+    pub const LANGUAGES_FIXED_HEIGHT: f32 = 50.0;
     /// "Speed" needs this much beside its histograms.
-    pub const SPEED_FIXED_HEIGHT: f32 = 250.0;
-    /// "Problems" needs this much beside its problems.
-    pub const PROBLEMS_FIXED_HEIGHT: f32 = 60.0;
+    pub const SPEED_FIXED_HEIGHT: f32 = 240.0;
     /// "Speed" needs this much per language with a histogram.
     pub const HISTOGRAM_HEIGHT: f32 = 85.0;
+    /// A panel of one time chart: padding, title, plot and legend.
+    pub const CHART_PANEL_HEIGHT: f32 = 306.0;
 }
 
 /// Drawings inside panels, in pixels.
 pub mod drawing {
-    pub const CHART_HEIGHT: f32 = 170.0;
+    pub const CHART_HEIGHT: f32 = 240.0;
     /// The trend line under a headline figure.
-    pub const SPARKLINE: f32 = 28.0;
+    pub const SPARKLINE: f32 = 36.0;
     pub const BUILD_HISTOGRAM: f32 = 44.0;
     pub const BUILD_AXIS: f32 = 14.0;
     pub const STACKED_BAR: f32 = 22.0;
     pub const SPEED_BAR: f32 = 10.0;
-    pub const USAGE_BAR: f32 = 6.0;
+    pub const USAGE_BAR: f32 = 4.0;
     pub const HIT_BAR: f32 = 72.0;
     pub const HIT_BAR_HEIGHT: f32 = 6.0;
     pub const LEGEND_SWATCH: f32 = 10.0;
@@ -369,10 +372,10 @@ fn visuals(p: &Palette) -> egui::Visuals {
         expansion: 0.0,
     };
     visuals.widgets.noninteractive = control(p.track, p.border, p.muted);
-    visuals.widgets.inactive = control(p.track, p.border, p.text);
-    visuals.widgets.hovered = control(p.hover, p.accent, p.text);
+    visuals.widgets.inactive = control(Color32::TRANSPARENT, p.border, p.text);
+    visuals.widgets.hovered = control(p.hover, p.muted, p.text);
     visuals.widgets.active = control(tint(p.accent, 0.25), p.accent, p.text);
-    visuals.widgets.open = control(p.hover, p.accent, p.text);
+    visuals.widgets.open = control(p.hover, p.muted, p.text);
     visuals
 }
 
@@ -382,7 +385,8 @@ pub fn install(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         style.text_styles = text_styles();
         style.spacing.item_spacing = egui::vec2(space::ITEM, space::LINE);
-        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+        style.spacing.button_padding = egui::vec2(8.0, 2.0);
+        style.spacing.interact_size.y = space::CONTROL_HEIGHT;
         style.spacing.indent = 12.0;
         style.visuals = visuals(of(style.visuals.dark_mode));
     });
